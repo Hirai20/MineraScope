@@ -71,6 +71,8 @@ namespace MineraScope
         // 261103Claude: 検出器の値は名前欄の名前で一覧 (DetectorProfiles.json) から引く。旧設定の値は一覧への移行にだけ使い、
         //   一覧へ移せていない間は保存時にそのまま書き残して失わないようにする。
         private DetectorProfileRegistry _detectorProfileRegistry = null!;
+        // 261202Codex: 保存済みの検出器が一時的に一覧から消えても、選択名を保持する。
+        private string _preferredDetectorName = string.Empty;
         private UserSettingsLoad<GeneratorFormUserSettings> _userSettingsLoad;
         // 260513Codex: DTSA-II spectrum 生成だけを中止するため、学習処理とは別の CTS を持ちます。
         // 260514Codex: DTSA-II spectrum 生成とモデル作成は別々の CTS を持ち、同じ中止ボタンから現在の処理だけ止めます。
@@ -150,6 +152,10 @@ namespace MineraScope
             if (_detectorProfileRegistry.LoadError is string detectorProfilesError)
                 TrainLog(detectorProfilesError);
 
+            // 261202Codex: 初回も登録済みの名前から既定の検出器を選択する。
+            _preferredDetectorName = GeneratorFormUserSettings.FromLoad(loaded).GetSelectedDetectorName()?.Trim() ?? string.Empty;
+            UpdateDetectorChoices();
+
             // 260728Claude: 保存済みの値が手に入らなかったとき (初回起動 / 本体も .bak も読めなかった) は Designer 既定値を残す。
             //   既定構築した設定オブジェクトは数値が軒並み 0 なので、そのまま適用すると Designer 既定値
             //   (Epochs 500 / BatchSize 16 / spectrum 1000 など) を 0 で潰し、終了時保存でその値が永続化されてしまう。
@@ -157,7 +163,6 @@ namespace MineraScope
                 return;
 
             var settings = loaded.Settings;
-            textBoxDetectorName.Text = settings.GetSelectedDetectorName();
             textBoxModelName.Text = settings.ModelName;
             numericBoxSpectraPerMineral.Value = settings.TargetSpectrumCount;
             numericBoxParallel.Value = settings.ParallelCount;
@@ -190,7 +195,8 @@ namespace MineraScope
                 UserSettingsFileName,
                 new GeneratorFormUserSettings
                 {
-                    DetectorName = textBoxDetectorName.Text.Trim(),
+                    // 261202Codex: 一覧が読めない場合も、次回の復元と旧設定の移行に使う名前を残す。
+                    DetectorName = comboBoxDetectorName.SelectedItem as string ?? _preferredDetectorName,
                     DetectorProfile = listed ? null : legacy.DetectorProfile,
                     UsesDetectorProfileList = listed ? true : legacy.UsesDetectorProfileList,
                     ModelName = textBoxModelName.Text,
@@ -235,14 +241,56 @@ namespace MineraScope
             // 261021Codex: 説明欄を削除したため、学習方式に連動する表示更新は不要になった。
         }
 
+        // 261202Codex: 外部で一覧を編集して生成画面に戻ったときに、選択候補を更新する。
+        protected override void OnActivated(EventArgs e)
+        {
+            base.OnActivated(e);
+            ReloadDetectorChoices();
+        }
+
+        // 261202Codex: 画面に戻ったときも実行前も、一覧の再読込と候補の更新をまとめて行う。
+        private void ReloadDetectorChoices()
+        {
+            _detectorProfileRegistry = _detectorProfileRegistry.Reload();
+            UpdateDetectorChoices();
+        }
+
+        // 261202Codex: 一覧から有効な名前を表示し、完全一致する項目だけを復元する。
+        private void UpdateDetectorChoices()
+        {
+            _preferredDetectorName = comboBoxDetectorName.SelectedItem as string ?? _preferredDetectorName;
+            string[] names = _detectorProfileRegistry.Names.Where(static name => DetectorProfile.GetNameError(name) is null).ToArray();
+            comboBoxDetectorName.Items.Clear();
+            comboBoxDetectorName.Items.AddRange(names);
+            comboBoxDetectorName.SelectedIndex = Array.IndexOf(names, _preferredDetectorName);
+        }
+
         // 261103Claude: 名前欄の検出器名を一覧から引く。開いたまま一覧を書き換えても反映されるよう、毎回読み直す (移行は起動時だけ)。
         //   引けなければ理由を表示し、既定値や test の値で代わりに生成・学習しない。
         private bool TryResolveDetectorProfile(string caption, out DetectorProfile detectorProfile)
         {
-            _detectorProfileRegistry = _detectorProfileRegistry.Reload();
-            bool resolved = _detectorProfileRegistry.TryResolve(textBoxDetectorName.Text, out detectorProfile, out string error);
-            // 261104Claude: 引けても退避コピーの値なら LoadError があるので、手で直した内容が効いていないことを知らせてから続ける。
-            string? message = resolved ? _detectorProfileRegistry.LoadError : error;
+            // 261202Codex: 実行操作の時点で選ばれていた名前を検証する。
+            string? selectedName = comboBoxDetectorName.SelectedItem as string;
+            ReloadDetectorChoices();
+
+            // 261202Codex: 選択と登録内容の検査結果を、共通の警告表示へ渡す。
+            bool resolved = false;
+            string? message;
+            if (selectedName is null)
+            {
+                detectorProfile = null!;
+                message = _detectorProfileRegistry.LoadError
+                    ?? (comboBoxDetectorName.Items.Count == 0
+                        ? $"選択できる検出器がありません。{DetectorProfileRegistry.FileName} に検出器を登録してください。"
+                        : "一覧から検出器を選択してください。");
+            }
+            else
+            {
+                resolved = _detectorProfileRegistry.TryResolve(selectedName, out detectorProfile, out string error);
+                // 261104Claude: 引けても退避コピーの値なら LoadError があるので、手で直した内容が効いていないことを知らせてから続ける。
+                message = resolved ? _detectorProfileRegistry.LoadError : error;
+            }
+
             if (message is not null)
                 MessageBox.Show(this, message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 

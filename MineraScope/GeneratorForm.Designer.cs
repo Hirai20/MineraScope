@@ -80,7 +80,7 @@ namespace MineraScope
             flowLayoutPanelEDXSettings = new FlowLayoutPanel();
             panelDetectorName = new Panel();
             labelDetectorName = new Label();
-            textBoxDetectorName = new TextBox();
+            comboBoxDetectorName = new ComboBox();
             numericBoxBeamEnergy = new Crystallography.Controls.NumericBox();
             numericBoxCarbonThickness = new Crystallography.Controls.NumericBox();
             panelCommandBar = new FlowLayoutPanel();
@@ -619,7 +619,7 @@ namespace MineraScope
             // 
             buttonCalibration.AutoSize = true;
             buttonCalibration.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            buttonCalibration.Location = new Point(742, 3);
+            buttonCalibration.Location = new Point(793, 3);
             buttonCalibration.Name = "buttonCalibration";
             buttonCalibration.Size = new Size(115, 25);
             buttonCalibration.TabIndex = 104;
@@ -690,7 +690,7 @@ namespace MineraScope
             numericBoxProbeCurrent.HeaderFont = new Font("Yu Gothic UI", 9F);
             numericBoxProbeCurrent.HeaderPadding = new Padding(0, 5, 0, 0);
             numericBoxProbeCurrent.HeaderText = "照射電流(nA)";
-            numericBoxProbeCurrent.Location = new Point(128, 0);
+            numericBoxProbeCurrent.Location = new Point(179, 0);
             numericBoxProbeCurrent.Margin = new Padding(0);
             numericBoxProbeCurrent.MaximumSize = new Size(1000, 28);
             numericBoxProbeCurrent.MinimumSize = new Size(1, 18);
@@ -711,7 +711,7 @@ namespace MineraScope
             numericBoxLiveTime.HeaderFont = new Font("Yu Gothic UI", 9F);
             numericBoxLiveTime.HeaderPadding = new Padding(0, 5, 0, 0);
             numericBoxLiveTime.HeaderText = "測定時間(秒)";
-            numericBoxLiveTime.Location = new Point(404, 0);
+            numericBoxLiveTime.Location = new Point(455, 0);
             numericBoxLiveTime.Margin = new Padding(0);
             numericBoxLiveTime.MaximumSize = new Size(1000, 28);
             numericBoxLiveTime.Minimum = 0D;
@@ -785,6 +785,7 @@ namespace MineraScope
             // flowLayoutPanelEDXSettings
             // 
             flowLayoutPanelEDXSettings.Controls.Add(panelDetectorName);
+            flowLayoutPanelEDXSettings.Controls.Add(comboBoxDetectorName);
             flowLayoutPanelEDXSettings.Controls.Add(numericBoxProbeCurrent);
             flowLayoutPanelEDXSettings.Controls.Add(numericBoxBeamEnergy);
             flowLayoutPanelEDXSettings.Controls.Add(numericBoxLiveTime);
@@ -801,10 +802,9 @@ namespace MineraScope
             panelDetectorName.AutoSize = true;
             panelDetectorName.AutoSizeMode = AutoSizeMode.GrowAndShrink;
             panelDetectorName.Controls.Add(labelDetectorName);
-            panelDetectorName.Controls.Add(textBoxDetectorName);
             panelDetectorName.Location = new Point(3, 3);
             panelDetectorName.Name = "panelDetectorName";
-            panelDetectorName.Size = new Size(122, 22);
+            panelDetectorName.Size = new Size(63, 15);
             panelDetectorName.TabIndex = 104;
             // 
             // labelDetectorName
@@ -815,14 +815,14 @@ namespace MineraScope
             labelDetectorName.TabIndex = 8;
             labelDetectorName.Text = "検出器名";
             // 
-            // textBoxDetectorName
+            // comboBoxDetectorName
             // 
-            textBoxDetectorName.Location = new Point(69, -3);
-            textBoxDetectorName.Margin = new Padding(3, 2, 3, 2);
-            textBoxDetectorName.Name = "textBoxDetectorName";
-            textBoxDetectorName.Size = new Size(50, 23);
-            textBoxDetectorName.TabIndex = 3;
-            textBoxDetectorName.Text = "test";
+            comboBoxDetectorName.DropDownStyle = ComboBoxStyle.DropDownList;
+            comboBoxDetectorName.FormattingEnabled = true;
+            comboBoxDetectorName.Location = new Point(72, 3);
+            comboBoxDetectorName.Name = "comboBoxDetectorName";
+            comboBoxDetectorName.Size = new Size(104, 23);
+            comboBoxDetectorName.TabIndex = 109;
             // 
             // numericBoxBeamEnergy
             // 
@@ -834,7 +834,7 @@ namespace MineraScope
             numericBoxBeamEnergy.HeaderFont = new Font("Yu Gothic UI", 9F);
             numericBoxBeamEnergy.HeaderPadding = new Padding(0, 5, 0, 0);
             numericBoxBeamEnergy.HeaderText = "加速電圧(kV)";
-            numericBoxBeamEnergy.Location = new Point(266, 0);
+            numericBoxBeamEnergy.Location = new Point(317, 0);
             numericBoxBeamEnergy.Margin = new Padding(0);
             numericBoxBeamEnergy.MaximumSize = new Size(1000, 28);
             numericBoxBeamEnergy.Minimum = 0D;
@@ -856,7 +856,7 @@ namespace MineraScope
             numericBoxCarbonThickness.HeaderFont = new Font("Yu Gothic UI", 9F);
             numericBoxCarbonThickness.HeaderPadding = new Padding(0, 5, 0, 0);
             numericBoxCarbonThickness.HeaderText = "カーボン蒸着の厚さ(μm)";
-            numericBoxCarbonThickness.Location = new Point(540, 0);
+            numericBoxCarbonThickness.Location = new Point(591, 0);
             numericBoxCarbonThickness.Margin = new Padding(0);
             numericBoxCarbonThickness.MaximumSize = new Size(1000, 28);
             numericBoxCarbonThickness.Minimum = 0D;
@@ -1130,7 +1130,6 @@ namespace MineraScope
             flowLayoutPanelEDXSettings.ResumeLayout(false);
             flowLayoutPanelEDXSettings.PerformLayout();
             panelDetectorName.ResumeLayout(false);
-            panelDetectorName.PerformLayout();
             panelCommandBar.ResumeLayout(false);
             panelCommandBar.PerformLayout();
             panelModelName.ResumeLayout(false);
@@ -1170,7 +1169,6 @@ namespace MineraScope
         private Label labelMineralName;
         private TextBox textBoxMineralName;
         private Label labelDetectorName;
-        private TextBox textBoxDetectorName;
         private GroupBox groupBoxAdvancedSettings;
         private TextBox textBoxModelLog;
         private Label labelModelLog;
@@ -1227,6 +1225,7 @@ namespace MineraScope
         private Label labelTrainingMethod;
         private RadioButton radioButtonStandardTraining;
         private RadioButton radioButtonOcnTraining;
+        private ComboBox comboBoxDetectorName;
     }
 }
 
