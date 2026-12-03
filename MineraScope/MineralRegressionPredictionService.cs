@@ -14,6 +14,8 @@ namespace MineraScope
         // 260930Codex: Detect same-path replacements of regressor weights or component metadata.
         private string? _loadedFingerprint;
         private IModel? _model;
+        // 261202Codex: 回帰モデルが保存した検出器の長さで入力を検証する。
+        private int _spectrumLength;
         private string[]? _componentNames;
 
         // 260930Codex: Standalone predictions verify; fresh batch services can hold their loaded revision.
@@ -21,9 +23,6 @@ namespace MineraScope
         {
             if (string.IsNullOrWhiteSpace(regressionModelPath) || !Directory.Exists(regressionModelPath))
                 throw new DirectoryNotFoundException("回帰モデルフォルダが見つかりません。");
-
-            if (normalizedSpectrum.Length != SpectrumDataLoader.SpectrumLength)
-                throw new InvalidOperationException($"{SpectrumDataLoader.SpectrumLength} 点のスペクトルだけを回帰できます。");
 
             // 260606Claude: 回帰も分類と同じ専用スレッドへ集約し、TF を 1 native thread 起点に固定する。lock は worker 内の非競合 tripwire として残す。
             return TensorFlowExecutor.Run(() =>
@@ -43,7 +42,10 @@ namespace MineraScope
                 EnsureModelLoaded(regressionModelPath, verifyModelFiles);
                 string[] componentNames = _componentNames!;
 
-                var spectrumReshaped = np.array(normalizedSpectrum).reshape(new Shape(1, SpectrumDataLoader.SpectrumLength));
+                if (normalizedSpectrum.Length != _spectrumLength)
+                    throw new InvalidOperationException($"定量モデルの入力は {_spectrumLength} 点です。入力されたスペクトルは {normalizedSpectrum.Length} 点です。");
+
+                var spectrumReshaped = np.array(normalizedSpectrum).reshape(new Shape(1, _spectrumLength));
                 try
                 {
                     // 260727Claude: 分類側 (260605Claude) と同じ理由で predict() をやめ Apply() にする。predict() は
@@ -123,6 +125,7 @@ namespace MineraScope
                 throw new InvalidDataException("componentIndex.json の内容を読み取れませんでした。");
 
             _componentNames = componentIndex.OrderBy(pair => pair.Value).Select(pair => pair.Key).ToArray();
+            _spectrumLength = DetectorProfile.LoadModelAxis(regressionModelPath).ChannelCount;
             _model = keras.models.load_model(regressionModelPath);
             _loadedModelPath = regressionModelPath;
             // 260930Codex: Record weights and component metadata as one cached revision.

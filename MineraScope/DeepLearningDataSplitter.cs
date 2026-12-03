@@ -31,37 +31,33 @@ namespace MineraScope
             int randomState = DefaultRandomState)
         {
             int numSamples = (int)spectra.shape[0];
+            // 261202Codex: 分割後も教師スペクトルの全チャネルを保持する。
+            int spectrumLength = (int)spectra.shape[1];
             // 260907Codex: 組成・時間の計画によって、既存の分割へ層化を持ち込まない。
             var (trainIndices, testIndices) = CreateLegacySplitIndices(numSamples, testSize, randomState);
-            int trainCount = trainIndices.Length;
-            int testCount = testIndices.Length;
-
             var xArray = spectra.ToArray<float>();
             var yArray = labels.ToArray<int>();
 
-            float[,] xTrainArray = new float[trainCount, SpectrumDataLoader.SpectrumLength];
-            float[,] xTestArray = new float[testCount, SpectrumDataLoader.SpectrumLength];
-            int[] yTrainArray = new int[trainCount];
-            int[] yTestArray = new int[testCount];
-
-            for (int i = 0; i < trainCount; i++)
-            {
-                int idx = trainIndices[i];
-                yTrainArray[i] = yArray[idx];
-                for (int j = 0; j < SpectrumDataLoader.SpectrumLength; j++)
-                    xTrainArray[i, j] = xArray[idx * SpectrumDataLoader.SpectrumLength + j];
-            }
-
-            for (int i = 0; i < testCount; i++)
-            {
-                int idx = testIndices[i];
-                yTestArray[i] = yArray[idx];
-                for (int j = 0; j < SpectrumDataLoader.SpectrumLength; j++)
-                    xTestArray[i, j] = xArray[idx * SpectrumDataLoader.SpectrumLength + j];
-            }
-
+            // 261202Codex: 学習・検証の両方で同じチャネル数と行のコピー処理を使う。
+            var (xTrainArray, yTrainArray) = CopyRows(trainIndices);
+            var (xTestArray, yTestArray) = CopyRows(testIndices);
             return (np.array(xTrainArray), np.array(xTestArray),
                     np.array(yTrainArray), np.array(yTestArray));
+
+            (float[,] Spectra, int[] Labels) CopyRows(int[] indices)
+            {
+                var splitSpectra = new float[indices.Length, spectrumLength];
+                var splitLabels = new int[indices.Length];
+                for (int row = 0; row < indices.Length; row++)
+                {
+                    int sourceRow = indices[row];
+                    splitLabels[row] = yArray[sourceRow];
+                    int sourceOffset = sourceRow * spectrumLength;
+                    for (int channel = 0; channel < spectrumLength; channel++)
+                        splitSpectra[row, channel] = xArray[sourceOffset + channel];
+                }
+                return (splitSpectra, splitLabels);
+            }
         }
 
         // 260430Codex: 回帰モデル用にスペクトル行列と端成分ラベル行列を固定 seed で分割します。

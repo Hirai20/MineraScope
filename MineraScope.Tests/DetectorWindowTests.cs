@@ -371,12 +371,15 @@ namespace MineraScope.Tests
                 }
             }
 
-            foreach (int channelCount in new[] { 0, 2047, 2049, 4096 })
+            // 261202Codex: 非正の長さを拒否し、2048と異なる正の長さを受け付ける。
+            foreach (int channelCount in new[] { 0, -1 })
             {
                 var profile = DetectorProfile.CreateLegacyTest();
                 profile.ChannelCount = channelCount;
                 AssertRefused(profile, $"{channelCount} channels");
             }
+
+            new DetectorProfile { ChannelCount = 4096 }.Validate();
         }
 
         // 261103Claude: 合成入力の軸と窓の層順を確認する。

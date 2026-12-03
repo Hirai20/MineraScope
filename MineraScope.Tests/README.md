@@ -48,6 +48,15 @@ dotnet run --project MineraScope.Tests -c Debug -p:Platform=x64 --no-build -- --
 
 この追加検証は一時フォルダーの合成モデルだけを使い、分類・定量の同名上書き後の出力変更、未変更モデルの再利用、マップ準備時の更新とブロック処理での再利用を確認します。モデルの内容照合の時間とバイト数も表示します。実測データや保存済みの研究モデルは変更しません。
 
+<!-- 261202Codex: 実DTSA-IIとTensorFlowで、検出器固有の入力軸が全工程を通ることを確認する。 -->
+## 異なるチャネル数での生成・モデル作成
+
+公式DTSA-IIとTensorFlowを使う追加検証です。一時フォルダーで4096 chのスペクトルを2鉱物分生成し、分類・定量・OCNの学習、保存、ファイル予測まで確認します。
+
+```powershell
+dotnet MineraScope.Tests/bin/x64/Debug/net10.0-windows10.0.26100.0/MineraScope.Tests.dll --detector-axis-smoke
+```
+
 ## 無信号スペクトルの検証
 
 <!-- 261016Codex: 公開版の任意検証は合成スペクトルだけを使用する。 -->

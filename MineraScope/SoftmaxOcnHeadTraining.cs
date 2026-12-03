@@ -47,6 +47,9 @@ namespace MineraScope
             // 261001Codex: 通常作成では採用重みを直接渡し、従来の研究用呼び出しでは既存のローダーを維持する。
             DenseClassificationFeatureExtractor extractor = classifierFeatures ?? TensorFlowExecutor.Run(
                 () => DenseClassificationFeatureExtractor.FromModel(keras.models.load_model(classification)));
+            // 261202Codex: 保存した固定行列と分類器を入力長で照合してから特徴量を作る。
+            if (extractor.InputDim != info.SpectrumLength)
+                throw new InvalidDataException("固定した学習データと分類モデルのチャネル数が一致しません。");
             if (!MineralUnknownDetector.TryLoad(classification, classNames.Length, extractor.EmbeddingDim, out var detector, out string reason)
                 || detector is null)
                 throw new InvalidDataException($"分類モデルの距離検知器を読み込めません: {reason}");

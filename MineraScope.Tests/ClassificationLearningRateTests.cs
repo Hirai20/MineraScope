@@ -53,9 +53,11 @@ namespace MineraScope.Tests
                 var flags = BindingFlags.NonPublic | BindingFlags.Static;
                 var create = typeof(DeepLearning).GetMethod("CreateClassificationModel", flags)!;
                 var fit = typeof(DeepLearning).GetMethod("FitModelWithCancellation", flags)!;
-                var model = (Model)create.Invoke(null, new object[] { 2 })!;
+                // 261202Codex: 合成データと分類器の入力長をそろえる。
+                int spectrumLength = SpectrumAxis.Default.ChannelCount;
+                var model = (Model)create.Invoke(null, new object[] { 2, spectrumLength })!;
                 var initial = model.get_weights();
-                float[,] values = new float[8, 2048];
+                float[,] values = new float[8, spectrumLength];
                 for (int row = 0; row < 8; row++)
                     values[row, row % 2] = 1;
                 using var x = np.array(values);

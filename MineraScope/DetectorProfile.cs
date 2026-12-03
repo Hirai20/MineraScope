@@ -144,8 +144,9 @@ namespace MineraScope
         {
             if (GetNameError(Name) is string nameError)
                 throw new InvalidDataException(nameError);
-            if (ChannelCount != SpectrumDataLoader.SpectrumLength)
-                throw new InvalidDataException($"ChannelCount は学習・推論の入力長 {SpectrumDataLoader.SpectrumLength} にしてください。現在の値: {ChannelCount}");
+            // 261202Codex: 生成・モデル作成は検出器固有のチャネル数を使う。
+            if (ChannelCount <= 0)
+                throw new InvalidDataException($"ChannelCount は正の整数にしてください。現在の値: {ChannelCount}");
 
             RequireRange(ChannelWidth, 0.1, 1000, nameof(ChannelWidth), "eV/ch");
             RequireRange(ZeroOffset, -10000, 10000, nameof(ZeroOffset), "eV");
@@ -304,6 +305,25 @@ namespace MineraScope
                 WindowOpenAreaFraction = WindowOpenAreaFraction,
                 WindowPreset = WindowPreset
             };
+
+        // 261202Codex: 保存モデルは学習時の検出器軸を使い、付随ファイルのない旧モデルは従来軸で読む。
+        internal static SpectrumAxis LoadModelAxis(string modelFolder)
+        {
+            string path = Path.Combine(modelFolder, FileName);
+            if (!File.Exists(path))
+                return SpectrumAxis.Default;
+
+            try
+            {
+                var profile = JsonSerializer.Deserialize<DetectorProfile>(File.ReadAllText(path), JsonOptions)
+                    ?? throw new JsonException("検出器プロファイルが空です。");
+                return profile.GetSpectrumAxis();
+            }
+            catch (Exception exception) when (exception is JsonException or IOException or ArgumentException)
+            {
+                throw new InvalidDataException($"モデルの検出器軸を読み込めません: {path}", exception);
+            }
+        }
 
         public void WriteToModelFolder(string modelFolder)
         {

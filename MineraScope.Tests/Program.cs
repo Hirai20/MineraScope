@@ -55,6 +55,13 @@ namespace MineraScope.Tests
                 Console.WriteLine("PASS: Classification count refusal preserves existing output");
                 return 0;
             }
+            // 261202Codex: 実DTSA-IIとTensorFlowを使う異なる軸の検証は明示起動時だけ実行する。
+            if (args.Length == 1 && args[0] == "--detector-axis-smoke")
+            {
+                DetectorAxisTests.RunNativeSmoke();
+                Console.WriteLine("PASS: DTSA-II generation, model creation and prediction with 4096 channels");
+                return 0;
+            }
             // 261016Codex: 無信号の扱いは、合成ファイルだけを使う任意のネイティブ検証で確認する。
             if (args.Length == 1 && args[0] == "--spectrum-signal-smoke")
             {
@@ -112,6 +119,7 @@ namespace MineraScope.Tests
                 ("Model preprocessing metadata integrity", SpectrumPreprocessingTests.Run),
                 // 261203Codex: 公開版のスペクトル形式と、ファイル別の読み込み失敗を検証する。
                 ("EMSA Y/XY input compatibility", EmsaSpectrumTests.Run),
+                ("Detector-specific spectrum axis", DetectorAxisTests.Run),
                 // 261016Codex: 分類の開始条件はネイティブ学習なしでも検証する。
                 ("Classification training prerequisites", TrainingSampleRequirementsTests.Run),
                 // 261021Claude: 保存先の深さはネイティブ学習なしで検査する。

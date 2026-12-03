@@ -105,23 +105,18 @@ namespace MineraScope
                 return false;
             }
 
-            if (valueCount != SpectrumDataLoader.SpectrumLength)
-            {
-                failureReason = $"スペクトル長が {valueCount} 点です。{SpectrumDataLoader.SpectrumLength} 点必要です。";
-                return false;
-            }
-
+            // 261202Codex: 生成物はmanifestの検出器と同じ長さで検証する。
             var detector = expectedCondition.GetDetectorProfile();
-            if (detector.ChannelCount != SpectrumDataLoader.SpectrumLength)
+            if (valueCount != detector.ChannelCount)
             {
-                failureReason = $"manifestの検出器チャネル数が {detector.ChannelCount} 点で、学習入力長と一致しません。";
+                failureReason = $"スペクトル長が {valueCount} 点です。{detector.ChannelCount} 点必要です。";
                 return false;
             }
 
             // 260901Codex: Legacy EMSA can omit optional headers; compare every available physical header and rely on manifest plus channel validity when absent.
-            if (!HeaderMatches(numberOfPoints, SpectrumDataLoader.SpectrumLength))
+            if (!HeaderMatches(numberOfPoints, detector.ChannelCount))
             {
-                failureReason = "#NPOINTS が学習入力長と一致しません。";
+                failureReason = "#NPOINTS がmanifestの検出器チャネル数と一致しません。";
                 return false;
             }
 

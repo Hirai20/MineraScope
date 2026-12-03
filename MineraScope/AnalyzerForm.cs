@@ -664,9 +664,13 @@ namespace MineraScope
             // 260930Claude: 記録が壊れているモデルは学習時と違う入力で分類してしまうため、理由を出して止めます。
             // 260930Codex: メタデータ破損の失敗を、クリック解析のUI境界内で処理する。
             SpectrumPreprocessing preprocessing;
+            int spectrumLength;
             try
             {
-                preprocessing = SpectrumPreprocessing.LoadFromModelFolder(ModelArtifactPaths.GetClassificationFolder(modelPath));
+                // 261202Codex: クリック分析でも選択モデルの保存軸を使う。
+                string classificationFolder = ModelArtifactPaths.GetClassificationFolder(modelPath);
+                spectrumLength = DetectorProfile.LoadModelAxis(classificationFolder).ChannelCount;
+                preprocessing = SpectrumPreprocessing.LoadFromModelFolder(classificationFolder, spectrumLength);
             }
             catch (InvalidDataException exception)
             {
@@ -674,12 +678,12 @@ namespace MineraScope
                 return;
             }
 
-            float[]? normalizedSpectrum = SpectrumDataLoader.CreateNormalizedSpectrum(spectrum, preprocessing, out bool hasSignal);
+            float[]? normalizedSpectrum = SpectrumDataLoader.CreateNormalizedSpectrum(spectrum, preprocessing, out bool hasSignal, spectrumLength);
             if (normalizedSpectrum is null)
             {
                 textBox1.Text =
                     $"選択範囲のスペクトル長は {spectrum.ChannelCount} 点です。\r\n" +
-                    $"分類モデルは {SpectrumDataLoader.SpectrumLength} 点の入力に対応しています。";
+                    $"分類モデルは {spectrumLength} 点の入力に対応しています。";
                 return;
             }
 

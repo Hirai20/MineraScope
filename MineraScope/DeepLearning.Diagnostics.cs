@@ -33,7 +33,8 @@ namespace MineraScope
             var (xTrain, yTrain) = MakeSyntheticClassificationData(samples, classes, centers, rng);
             var (xTest, yTest) = MakeSyntheticClassificationData(valSamples, classes, centers, rng);
 
-            var model = CreateClassificationModel(classes);
+            // 261202Codex: 診断の合成入力と同じチャネル数を使う。
+            var model = CreateClassificationModel(classes, SpectrumLength);
             model.compile(
                 // 260918Codex: 合成Softmax検証のコンパイルメタデータを、グラフループの既定値にそろえる。
                 // 261014Codex: 診断用モデルのcompile設定を、実際のgraph学習で使う既定学習率に揃える。

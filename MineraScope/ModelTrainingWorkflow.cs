@@ -352,11 +352,13 @@ namespace MineraScope
                 if (Directory.Exists(plan.ModelOutputFolder) && !plan.AllowOverwriteExistingModel)
                     throw new InvalidOperationException(OverwriteNotAllowedMessage);
 
+                // 261202Codex: 生成に使用したプロファイルから分類・定量・OCNの入力軸を確定する。
+                var spectrumAxis = plan.DetectorProfile.GetSpectrumAxis();
                 if (headDatasetFolder is not null)
                 {
                     try
                     {
-                        ClassificationTrainingDataset.Create(plan.TrainingPools, plan.Settings, headDatasetFolder, cancellationToken, _logAction);
+                        ClassificationTrainingDataset.Create(plan.TrainingPools, plan.Settings, headDatasetFolder, cancellationToken, _logAction, spectrumAxis);
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException and not TrainingInputChangedException)
                     {
@@ -377,7 +379,8 @@ namespace MineraScope
                     cancellationToken,
                     // 260918Codex: 通常のモデル作成でも、学習設定に記録したSoftmax学習率を使う。
                     classificationLearningRate: plan.Settings.LearningRate,
-                    captureClassifierFeatures: headDatasetFolder is not null && ocnFailureReason is null);
+                    captureClassifierFeatures: headDatasetFolder is not null && ocnFailureReason is null,
+                    spectrumAxis: spectrumAxis);
                 if (trainingResult.Status == DeepLearningTrainingStatus.NotCompleted)
                 {
                     string failureReason = trainingResult.FailureReason

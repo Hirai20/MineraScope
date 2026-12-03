@@ -14,6 +14,8 @@ namespace MineraScope
         // 260930Codex: 単発予測と、マップがラベルを取得する際の1回に、内容の識別情報を確認する。
         private string? _loadedFingerprint;
         private IModel? _classificationModel;
+        // 261202Codex: 分類器と同じ保存リビジョンから読み取った入力長を保持する。
+        private int _spectrumLength;
         private string[]? _labelNames;
         // 260622Codex: 任意のオープンセット検知器の状態を、読込済み分類モデルとともにキャッシュする。
         private DenseClassificationFeatureExtractor? _featureExtractor;
@@ -38,9 +40,6 @@ namespace MineraScope
         // 260930Codex: 単発の対話予測は、キャッシュ重みの再利用前に選択モデルを確認する。
         public Task<MineralClassificationPredictionResult> PredictAsync(string modelPath, float[] normalizedSpectrum, bool detectUnknown = true, SoftmaxOcnHead? learnedHead = null, bool verifyModelFiles = true)
         {
-            if (normalizedSpectrum.Length != SpectrumDataLoader.SpectrumLength)
-                throw new InvalidOperationException($"{SpectrumDataLoader.SpectrumLength} 点のスペクトルだけを分類できます。");
-
             string classificationPath = GetClassificationPath(modelPath);
             return TensorFlowExecutor.RunAsync(() => RunLockedWithCacheReset(() => PredictCore(classificationPath, normalizedSpectrum, detectUnknown, learnedHead, verifyModelFiles), "single"));
         }
@@ -65,7 +64,9 @@ namespace MineraScope
             // 260930Codex: 検証はUIスレッドから離れたTensorFlow実行基盤で行う。
             EnsureModelLoaded(classificationPath, verifyModelFiles);
 
-            var spectrumReshaped = np.array(normalizedSpectrum).reshape(new Shape(1, SpectrumDataLoader.SpectrumLength));
+            // 261202Codex: 保存時の入力長を使って単発・バッチの予測入力を照合する。
+            ValidateSpectrumLength(normalizedSpectrum.Length);
+            var spectrumReshaped = np.array(normalizedSpectrum).reshape(new Shape(1, _spectrumLength));
             try
             {
                 // 260605Claude: predict() は DataAdapter/DataHandler/prefetch worker を毎回構築してスレッドと GC をリークさせる。素のフォワードパスである Apply() に切り替える。
@@ -109,9 +110,6 @@ namespace MineraScope
         public int[] PredictTop1Batch(string modelPath, float[,] batch, CancellationToken cancellationToken, bool detectUnknown)
         {
             int rows = batch.GetLength(0);
-            if (batch.GetLength(1) != SpectrumDataLoader.SpectrumLength)
-                throw new InvalidOperationException($"{SpectrumDataLoader.SpectrumLength} 点のスペクトルだけを分類できます。");
-
             if (rows == 0)
                 return [];
 
@@ -134,6 +132,7 @@ namespace MineraScope
         {
             cancellationToken.ThrowIfCancellationRequested();
             EnsureModelLoaded(classificationPath);
+            ValidateSpectrumLength(batch.GetLength(1));
 
             // 260908Codex: 検知有効と記したマップを、暗黙に検知無効へ切り替えない。
             if (retainClosedSet && !HasUnknownDetector)
@@ -321,6 +320,13 @@ namespace MineraScope
             }
         }
 
+        // 261202Codex: 単発とバッチの入力長の検査を共用する。
+        private void ValidateSpectrumLength(int actual)
+        {
+            if (actual != _spectrumLength)
+                throw new InvalidOperationException($"分類モデルの入力は {_spectrumLength} 点です。入力されたスペクトルは {actual} 点です。");
+        }
+
         private void EnsureModelLoaded(string classificationPath, bool verifyModelFiles = false)
         {
             // 260930Codex: マップのチャンクは準備したモデルを使い、各操作の開始時に選択モデルを検証する。
@@ -341,6 +347,7 @@ namespace MineraScope
                 throw new InvalidDataException("labelEncoder.json の内容を読み取れませんでした。");
 
             string[] labelNames = BuildLabelNames(encoder);
+            int spectrumLength = DetectorProfile.LoadModelAxis(classificationPath).ChannelCount;
 
             // 260604Codex: clear_session・load_modelはネイティブ状態の境界なので、クラッシュログに記録する。
             TensorFlowPredictionDebugLog.Write("model-load-start", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)} {GetModelDebugInfo()}");
@@ -350,6 +357,7 @@ namespace MineraScope
             TensorFlowPredictionDebugLog.Write("model-clear-session-after", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)}");
             TensorFlowPredictionDebugLog.Write("model-load-before", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)}");
             _classificationModel = keras.models.load_model(classificationPath);
+            _spectrumLength = spectrumLength;
             _labelNames = labelNames;
             // 260622Codex: 分類器の重みが利用可能になってから、任意のオープンセット情報を読み込む。
             LoadUnknownDetector(classificationPath, labelNames.Length);
@@ -372,26 +380,34 @@ namespace MineraScope
         // 260622Codex: Unknown検知は任意機能なので、成果物が古い・欠損した場合はオープンセット得点だけを無効にする。
         private void LoadUnknownDetector(string classificationPath, int labelCount)
         {
-            _featureExtractor = null;
-            _unknownDetector = null;
+            // 261202Codex: キャッシュの初期化は、呼び出し元のモデル読込時にまとめて行う。
+            // 261202Codex: 旧モデルの特徴抽出に失敗しても、分類だけを使える既存の扱いを維持する。
+            DenseClassificationFeatureExtractor extractor;
             try
             {
-                _featureExtractor = DenseClassificationFeatureExtractor.FromModel(_classificationModel!);
-                if (MineralUnknownDetector.TryLoad(classificationPath, labelCount, _featureExtractor.EmbeddingDim, out var detector, out string message))
-                {
-                    _unknownDetector = detector;
-                    TensorFlowPredictionDebugLog.Write("unknown-detector-load", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)} status=loaded threshold={detector!.Threshold:G9}");
-                    return;
-                }
-
-                TensorFlowPredictionDebugLog.Write("unknown-detector-load", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)} status=disabled reason={TensorFlowPredictionDebugLog.Clean(message)}");
+                extractor = DenseClassificationFeatureExtractor.FromModel(_classificationModel!);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _featureExtractor = null;
-                _unknownDetector = null;
                 TensorFlowPredictionDebugLog.Write("unknown-detector-load", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)} status=disabled reason={TensorFlowPredictionDebugLog.Clean(ex.Message)}");
+                return;
             }
+
+            // 261202Codex: 分類器の入力不一致は、任意の検知器が無い場合のフォールバックに含めない。
+            if (extractor.InputDim != _spectrumLength)
+                throw new InvalidDataException(
+                    $"分類モデルの入力は {extractor.InputDim} 点ですが、保存された検出器プロファイルは {_spectrumLength} 点です。");
+
+            _featureExtractor = extractor;
+            // 261202Codex: 距離検知器が使えない場合を先に処理し、読み込めた検知器だけをキャッシュする。
+            if (!MineralUnknownDetector.TryLoad(classificationPath, labelCount, extractor.EmbeddingDim, out var detector, out string message))
+            {
+                TensorFlowPredictionDebugLog.Write("unknown-detector-load", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)} status=disabled reason={TensorFlowPredictionDebugLog.Clean(message)}");
+                return;
+            }
+
+            _unknownDetector = detector;
+            TensorFlowPredictionDebugLog.Write("unknown-detector-load", $"path={TensorFlowPredictionDebugLog.Clean(classificationPath)} status=loaded threshold={detector!.Threshold:G9}");
         }
 
         private static string[] BuildLabelNames(Dictionary<string, int> encoder)
@@ -419,6 +435,7 @@ namespace MineraScope
             // 260930Codex: 読込失敗時に、前の内容識別情報を残さない。
             _loadedFingerprint = null;
             _classificationModel = null;
+            _spectrumLength = 0;
             _labelNames = null;
             // 260622Codex: 任意のオープンセット用キャッシュの寿命を、分類器キャッシュと一致させる。
             _featureExtractor = null;

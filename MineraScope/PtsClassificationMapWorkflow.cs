@@ -52,9 +52,12 @@ namespace MineraScope
             using var pts = new PTSFile(filePath);
 
             int channelCount = pts.UsableChannelCount;
-            if (channelCount != SpectrumDataLoader.SpectrumLength)
+            // 261202Codex: PTS形式の有効チャネル数は選択した分類モデルの入力長と照合する。
+            string classificationFolder = ModelArtifactPaths.GetClassificationFolder(modelPath);
+            int spectrumLength = DetectorProfile.LoadModelAxis(classificationFolder).ChannelCount;
+            if (channelCount != spectrumLength)
                 throw new InvalidOperationException(
-                    $"このPTSの有効チャンネル数は {channelCount} 点です。分類モデルは {SpectrumDataLoader.SpectrumLength} 点の入力に対応しています。");
+                    $"このPTSの有効チャンネル数は {channelCount} 点です。分類モデルは {spectrumLength} 点の入力に対応しています。");
 
             if (pts.Width <= 0 || pts.Height <= 0)
                 throw new InvalidOperationException("PTSの画像サイズを取得できませんでした。");
@@ -82,7 +85,7 @@ namespace MineraScope
 
             // 260626Claude: 分類モデルの前処理を読み、学習時と同じ低エネルギーマスクをマップ全画素にも自動適用する。
             //   preprocessing.json が無い既存モデルは None = マスク無しで従来どおり。
-            var preprocessing = SpectrumPreprocessing.LoadFromModelFolder(ModelArtifactPaths.GetClassificationFolder(modelPath));
+            var preprocessing = SpectrumPreprocessing.LoadFromModelFolder(classificationFolder, spectrumLength);
             TensorFlowPredictionDebugLog.Write("map-preprocessing", $"mapRun={mapRunId} {preprocessing.Describe()}");
 
             int blockCount = (int)blockCountLong;
@@ -94,7 +97,7 @@ namespace MineraScope
                 $"mapRun={mapRunId} tileBlockRows={tileBlockRows} tileCount={tileCount} batchSize={InferenceBatchSize}");
 
             // 260526Claude: チャンク batch を 1 つだけ確保して使い回す（全 float[] は保持しない）。
-            var batch = new float[InferenceBatchSize, SpectrumDataLoader.SpectrumLength];
+            var batch = new float[InferenceBatchSize, channelCount];
             var rowToBlock = new int[InferenceBatchSize];
             int rowsInChunk = 0;
             int processedBlocks = 0;

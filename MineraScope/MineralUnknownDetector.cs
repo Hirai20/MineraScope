@@ -216,13 +216,14 @@ namespace MineraScope
             }
         }
 
-        public void Save(string classificationPath)
+        // 261202Codex: 検知器には対応する分類モデルのスペクトル長を記録する。
+        public void Save(string classificationPath, int? spectrumLength = null)
         {
             Directory.CreateDirectory(classificationPath);
             var artifact = new UnknownDetectorArtifact
             {
                 Version = CurrentVersion,
-                SpectrumLength = SpectrumDataLoader.SpectrumLength,
+                SpectrumLength = spectrumLength ?? SpectrumDataLoader.SpectrumLength,
                 EmbeddingDim = EmbeddingDim,
                 EmbeddingSource = "Dense(64,relu)",
                 Distance = DistanceType,

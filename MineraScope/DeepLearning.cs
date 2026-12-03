@@ -40,19 +40,20 @@ namespace MineraScope
         // 260514Codex: 分類モデルの層構成を 1 箇所に集め、入力長とクラス数だけを呼び出し側から渡します。
         // 260622Claude: 分類学習は graph 経路(RunGraphClassificationLoop)が既定で、loss は内部で sparse_softmax_cross_entropy_with_logits
         //              (from_logits=True 相当=数値安定・Keras推奨)を使う。モデルは評価・保存用に従来どおり softmax 出力にする。
-        private static Model CreateClassificationModel(int numClasses) =>
+        // 261202Codex: 分類と定量の入力層を、学習するスペクトルのチャネル数で作る。
+        private static Model CreateClassificationModel(int numClasses, int spectrumLength) =>
             keras.Sequential(new List<ILayer>
             {
-                keras.layers.Dense(128, activation: "relu", input_shape: new Shape(SpectrumLength)),
+                keras.layers.Dense(128, activation: "relu", input_shape: new Shape(spectrumLength)),
                 keras.layers.Dense(64, activation: "relu"),
                 keras.layers.Dense(numClasses, activation: "softmax")
             });
 
         // 260514Codex: 回帰モデルの層構成を 1 箇所に集め、端成分数だけを呼び出し側から渡します。
-        private static Model CreateRegressionModel(int numComponents) =>
+        private static Model CreateRegressionModel(int numComponents, int spectrumLength) =>
             keras.Sequential(new List<ILayer>
             {
-                keras.layers.Dense(64, activation: "relu", input_shape: new Shape(SpectrumLength)),
+                keras.layers.Dense(64, activation: "relu", input_shape: new Shape(spectrumLength)),
                 keras.layers.Dense(64, activation: "relu"),
                 keras.layers.Dense(numComponents)
             });
@@ -150,8 +151,11 @@ namespace MineraScope
             CancellationToken cancellationToken = default,
             float classificationLearningRate = ModelTrainingSettings.DefaultClassificationLearningRate,
             // 261001Codex: 通常機能のOCN headを要求した場合だけ、特徴量をコピーする。
-            bool captureClassifierFeatures = false)
+            bool captureClassifierFeatures = false,
+            SpectrumAxis? spectrumAxis = null)
         {
+            // 261202Codex: 同じ生成軸を分類・定量の学習入力と前処理に使う。
+            var axis = spectrumAxis ?? SpectrumAxis.Default;
             // 260930Codex: スペクトル読込やTensorFlow起動の前に、不正な学習率を拒否する。
             if (!float.IsFinite(classificationLearningRate) || classificationLearningRate <= 0)
                 throw new ArgumentOutOfRangeException(nameof(classificationLearningRate));
@@ -203,7 +207,7 @@ namespace MineraScope
                 classificationOutputPath,
                 spectrumCache,
                 reporter.ReportEpoch,
-                cancellationToken, captureClassifierFeatures);
+                cancellationToken, axis, captureClassifierFeatures);
             if (classificationResult.Status == DeepLearningTrainingStatus.NotCompleted)
             {
                 TensorFlowTrainingDebugLog.Write(
@@ -240,7 +244,7 @@ namespace MineraScope
                 reporter.BeginModel(regressionModelName);
                 // 260930Codex: 共通の件数判定を再利用しつつ、すべての入力poolを検証する。
                 modelMetrics.Add(TrainRegressionModel(pool, epochs, batchSize, patience, testSplit, regressionOutputPath, spectrumCache, reporter.ReportEpoch, cancellationToken,
-                    skipReason));
+                    skipReason, axis));
                 reporter.CompleteModel();
             }
 
@@ -270,7 +274,8 @@ namespace MineraScope
             Action<int>? reportEpoch,
             CancellationToken cancellationToken,
             // 260930Codex: 共通の設定検証から、任意の定量処理を省略する理由を取得する。
-            string? skipReason)
+            string? skipReason,
+            SpectrumAxis axis)
         {
             string op = $"regression:{trainingPool.MineralName}";
             var modelTimer = Stopwatch.StartNew();
@@ -312,11 +317,12 @@ namespace MineraScope
 
             Log("manifest からスペクトルデータを読み込み中...");
             // 260626Claude: 低エネルギー(C コンタミ)マスクを学習データに適用し、同じ前処理を preprocessing.json に保存する。
-            var preprocessing = SpectrumPreprocessing.ForTraining();
+            // 261202Codex: 定量にも実効マスクと検出器の入力長を引き継ぐ。
+            var preprocessing = SpectrumPreprocessing.ForTraining(axis);
             TensorFlowTrainingDebugLog.Write("preprocessing", $"op={op} {preprocessing.Describe()}");
             var dataTimer = Stopwatch.StartNew();
             TensorFlowTrainingDebugLog.Write("data-load-start", $"op={op}");
-            var (allSpectra, allLabels, componentIdx) = SpectrumDataLoader.LoadRegressionData(trainingPool, cancellationToken, spectrumCache, preprocessing);
+            var (allSpectra, allLabels, componentIdx) = SpectrumDataLoader.LoadRegressionData(trainingPool, cancellationToken, spectrumCache, preprocessing, axis.ChannelCount);
             TensorFlowTrainingDebugLog.Write("data-load-end", $"op={op} spectra={allSpectra.shape[0]} durationMs={dataTimer.ElapsedMilliseconds}{FormatSpectrumCacheStats(spectrumCache)}");
             ComponentIndex = componentIdx;
 
@@ -356,8 +362,8 @@ namespace MineraScope
             Log($"  テストデータ: {xTest.shape[0]}件\n");
 
             var buildTimer = Stopwatch.StartNew();
-            var model = CreateRegressionModel(ComponentIndex.Count);
-            Log($"  入力: {SpectrumLength}次元スペクトル");
+            var model = CreateRegressionModel(ComponentIndex.Count, axis.ChannelCount);
+            Log($"  入力: {axis.ChannelCount}次元スペクトル");
             Log($"  隠れ層: Dense(64, relu) → Dense(64, relu)");
 
             model.compile(
@@ -448,7 +454,7 @@ namespace MineraScope
             string outputPath,
             SpectrumDataLoader.NormalizedSpectrumCache? spectrumCache,
             Action<int>? reportEpoch,
-            CancellationToken cancellationToken, bool captureClassifierFeatures = false)
+            CancellationToken cancellationToken, SpectrumAxis axis, bool captureClassifierFeatures)
         {
             const string op = "classification:AllMinerals";
             var modelTimer = Stopwatch.StartNew();
@@ -458,17 +464,19 @@ namespace MineraScope
             Log($"\n 訓練データ読み込み中");
 
             // 260626Claude: 分類学習データにも同じ低エネルギーマスクを適用し、preprocessing.json に保存する。
-            var preprocessing = SpectrumPreprocessing.ForTraining();
+            // 261202Codex: 分類のマスクと読込長は生成済みデータの検出器軸に合わせる。
+            var preprocessing = SpectrumPreprocessing.ForTraining(axis);
             TensorFlowTrainingDebugLog.Write("preprocessing", $"op={op} {preprocessing.Describe()}");
             var dataTimer = Stopwatch.StartNew();
             TensorFlowTrainingDebugLog.Write("data-load-start", $"op={op}");
-            var (allSpectra, allLabelsList, loadStats, loadFailures) = SpectrumDataLoader.LoadClassificationData(trainingPools, cancellationToken, spectrumCache, preprocessing);
+            var (allSpectra, allLabelsList, loadStats, loadFailures) = SpectrumDataLoader.LoadClassificationData(trainingPools, cancellationToken, spectrumCache, preprocessing, axis.ChannelCount);
             // 260607Codex: 並列分類読込の統計を記録し、規模を限定して読込の高速化を安全に比較できるようにする。
             TensorFlowTrainingDebugLog.Write("data-load-end", $"op={op} spectra={allSpectra.shape[0]} durationMs={dataTimer.ElapsedMilliseconds} inputSamples={loadStats.InputSamples} loadedSamples={loadStats.LoadedSamples} skippedSamples={loadStats.SkippedSamples} parallelDegree={loadStats.ParallelDegree}{FormatSpectrumCacheStats(spectrumCache)}");
             if (loadFailures.Count > 0)
                 return ReportClassificationLoadFailures(
                     loadFailures,
                     loadStats,
+                    axis.ChannelCount,
                     op,
                     modelTimer,
                     cancellationToken);
@@ -519,7 +527,7 @@ namespace MineraScope
             tf.set_random_seed(42);
 
             var buildTimer = Stopwatch.StartNew();
-            var model = CreateClassificationModel(encoder.Count);
+            var model = CreateClassificationModel(encoder.Count, axis.ChannelCount);
 
             model.compile(
                 optimizer: keras.optimizers.Adam(learning_rate: classificationLearningRate),
@@ -600,6 +608,7 @@ namespace MineraScope
         private DeepLearningTrainingResult ReportClassificationLoadFailures(
             IReadOnlyList<SpectrumDataLoader.ClassificationLoadFailure> failures,
             SpectrumDataLoader.ClassificationLoadStats stats,
+            int spectrumLength,
             string operationName,
             Stopwatch modelTimer,
             CancellationToken cancellationToken)
@@ -626,7 +635,7 @@ namespace MineraScope
             for (int i = 0; i < displayCount; i++)
             {
                 var failure = failures[i];
-                Log($"{i + 1}. {DescribeClassificationLoadFailure(failure)}");
+                Log($"{i + 1}. {DescribeClassificationLoadFailure(failure, spectrumLength)}");
                 Log($"   {failure.FilePath}");
             }
 
@@ -653,11 +662,11 @@ namespace MineraScope
         }
 
         private static string DescribeClassificationLoadFailure(
-            SpectrumDataLoader.ClassificationLoadFailure failure) =>
+            SpectrumDataLoader.ClassificationLoadFailure failure, int spectrumLength) =>
             failure.Kind switch
             {
                 SpectrumDataLoader.ClassificationLoadFailureKind.PointCountMismatch =>
-                    $"点数不一致（{failure.ActualPointCount} / {SpectrumLength}点）",
+                    $"点数不一致（{failure.ActualPointCount} / {spectrumLength}点）",
                 SpectrumDataLoader.ClassificationLoadFailureKind.EdsLayoutMismatch =>
                     "EDSレイアウト不一致",
                 // 261202Codex: EMSA/MSAの読込形式エラーに、EDSとは別の理由を表示する。
@@ -713,7 +722,8 @@ namespace MineraScope
             {
                 TensorFlowTrainingDebugLog.Write("unknown-detector-start", $"path={TensorFlowTrainingDebugLog.Clean(outputPath)}");
                 var detector = MineralUnknownDetector.Build(model, xTrain, yTrain, xTest, yTest, unknownDistanceScale, cancellationToken);
-                detector.Save(outputPath);
+                // 261202Codex: 検知器の成果物にも実際の分類入力長を記録する。
+                detector.Save(outputPath, (int)xTrain.shape[1]);
                 TensorFlowTrainingDebugLog.Write(
                     "unknown-detector-end",
                     $"path={TensorFlowTrainingDebugLog.Clean(outputPath)} labels={detector.LabelCount} dim={detector.EmbeddingDim} threshold={FormatMetric(detector.Threshold)} q={FormatMetric(detector.ThresholdQuantile)} radiusExpansion={FormatMetric(detector.ThresholdRadiusExpansion)} ridge={FormatMetric(detector.Ridge)}");

@@ -64,9 +64,9 @@ namespace MineraScope
             int embeddingDim = (int)weights[2].shape[1];
             int embeddingBiasDim = (int)weights[3].shape[0];
 
-            if (inputDim != SpectrumDataLoader.SpectrumLength || hiddenBiasDim != hiddenDim || secondInputDim != hiddenDim || embeddingBiasDim != embeddingDim)
-                // 260803Codex: 診断文の入力長も共通軸由来にし、固定 2048 の重複を残しません。
-                throw new InvalidDataException($"Classification dense weight shapes do not match the expected {SpectrumDataLoader.SpectrumLength} -> hidden -> embedding layout.");
+            // 261202Codex: 特徴抽出器の入力長を分類器の第1層から取得する。
+            if (inputDim <= 0 || hiddenBiasDim != hiddenDim || secondInputDim != hiddenDim || embeddingBiasDim != embeddingDim)
+                throw new InvalidDataException("Classification dense weight shapes do not match the expected input -> hidden -> embedding layout.");
 
             return new DenseClassificationFeatureExtractor(
                 inputDim,

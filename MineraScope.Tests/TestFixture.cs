@@ -9,6 +9,8 @@ namespace MineraScope.Tests
     internal sealed class TestFixture : IDisposable
     {
         private const string DirectoryPrefix = "MineraScope-PresetB-tests-";
+        // 261014Codex: 一時フォルダーの乱数部分を短くし、削除前にも同じ形式を検査する。
+        private const int UniqueLength = 12;
         private readonly string _temporaryParent = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
 
         public string Root { get; }
@@ -19,7 +21,8 @@ namespace MineraScope.Tests
         // 260907Codex: Small binary solids and five-time schedules cover pool behavior with only a few synthetic files.
         public TestFixture(SpectrumTimeSchedule? schedule = null, params SolidSolution[] solutions)
         {
-            Root = Path.Combine(_temporaryParent, DirectoryPrefix + Guid.NewGuid().ToString("N"));
+            // 261010Claude: 実験フォルダーの深さ検査に TEMP の深さで落ちないよう、乱数部分を 12 桁にする。
+            Root = Path.Combine(_temporaryParent, DirectoryPrefix + Guid.NewGuid().ToString("N")[..UniqueLength]);
             Directory.CreateDirectory(Root);
             schedule ??= new SpectrumTimeSchedule(8, [new(1, 1), new(5, 1), new(10, 1), new(20, 1), new(50, 1)]);
             Request = new ModelCreationRequest(
@@ -48,7 +51,8 @@ namespace MineraScope.Tests
         public static SpectrumSimulationReservation[] Reservations(SimulationExecutionPlan plan) =>
             plan.Batches.SelectMany(batch => batch.Jobs).SelectMany(job => job.Reservations).ToArray();
 
-        // 260907Codex: The fixture contains full 2048-channel finite spectra and physical headers, not placeholder files accepted only by existence checks.
+        // 260907Codex: The fixture contains full finite spectra and physical headers, not placeholder files accepted only by existence checks.
+        // 261202Codex: 検出器条件に指定されたチャネル数でヘッダーと実データを作る。
         public void WriteValidSpectrum(string path, SemEdxCondition condition)
         {
             AssertOwnedPath(path);
@@ -57,7 +61,7 @@ namespace MineraScope.Tests
             var lines = new List<string>
             {
                 "#FORMAT: EMSA/MAS Spectral Data File",
-                Header("NPOINTS", SpectrumDataLoader.SpectrumLength),
+                Header("NPOINTS", detector.ChannelCount),
                 Header("BEAMKV", condition.BeamEnergy),
                 Header("XPERCHAN", detector.ChannelWidth),
                 Header("OFFSET", detector.ZeroOffset),
@@ -66,7 +70,7 @@ namespace MineraScope.Tests
                 "#DATATYPE: Y",
                 "#SPECTRUM:"
             };
-            lines.AddRange(Enumerable.Range(0, SpectrumDataLoader.SpectrumLength).Select(index => (index % 17 + 1).ToString(CultureInfo.InvariantCulture)));
+            lines.AddRange(Enumerable.Range(0, detector.ChannelCount).Select(index => (index % 17 + 1).ToString(CultureInfo.InvariantCulture)));
             lines.Add("#ENDOFDATA:");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllLines(path, lines, new UTF8Encoding(false));
@@ -112,7 +116,8 @@ namespace MineraScope.Tests
             TestAssert.Equal(_temporaryParent, Path.GetDirectoryName(resolved), "Fixture cleanup parent must remain TEMP.");
             string leaf = Path.GetFileName(resolved);
             TestAssert.True(leaf.StartsWith(DirectoryPrefix, StringComparison.Ordinal)
-                && Guid.TryParseExact(leaf[DirectoryPrefix.Length..], "N", out _), "Fixture cleanup requires its exact unique directory.");
+                && leaf.Length == DirectoryPrefix.Length + UniqueLength && leaf[DirectoryPrefix.Length..].All(Uri.IsHexDigit),
+                "Fixture cleanup requires its exact unique directory.");
             if (Directory.Exists(resolved))
                 Directory.Delete(resolved, recursive: true);
         }

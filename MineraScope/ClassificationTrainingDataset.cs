@@ -49,7 +49,8 @@ namespace MineraScope
             ModelTrainingSettings settings,
             string datasetFolder,
             CancellationToken cancellationToken,
-            Action<string> log)
+            Action<string> log,
+            SpectrumAxis? spectrumAxis = null)
         {
             ArgumentNullException.ThrowIfNull(pools);
             ArgumentNullException.ThrowIfNull(settings);
@@ -71,7 +72,10 @@ namespace MineraScope
             var (trainIndices, validationIndices) = CreateSplitIndices(rows.Length, settings.ValidationSplit);
             if (trainIndices.Length < settings.BatchSize || validationIndices.Length == 0)
                 throw new InvalidDataException("学習データには1バッチ以上、検証データには1件以上のスペクトルが必要です。");
-            var preprocessing = SpectrumPreprocessing.ForTraining();
+            // 261202Codex: 固定するOCN学習行列も分類器と同じ軸を使う。
+            var axis = spectrumAxis ?? SpectrumAxis.Default;
+            int spectrumLength = axis.ChannelCount;
+            var preprocessing = SpectrumPreprocessing.ForTraining(axis);
             var samples = new ClassificationTrainingSampleInfo[rows.Length];
             for (int index = 0; index < rows.Length; index++)
             {
@@ -87,7 +91,7 @@ namespace MineraScope
             // 260908Codex: 既存の読込・正規化を維持し、行の失敗時はラベルをずらさずスナップショット作成を中断する。
             TensorFlowExecutor.Run(() =>
             {
-                var loaded = SpectrumDataLoader.LoadClassificationData(orderedPools, cancellationToken, cache: null, preprocessing);
+                var loaded = SpectrumDataLoader.LoadClassificationData(orderedPools, cancellationToken, cache: null, preprocessing, spectrumLength);
                 using var spectra = loaded.Spectra;
                 if (loaded.Failures.Count > 0 || (int)spectra.shape[0] != rows.Length)
                     throw new InvalidDataException($"学習データを読み込めませんでした: {loaded.Failures.Count}件。"
@@ -100,11 +104,11 @@ namespace MineraScope
                 writer.Write(BinaryMagic);
                 writer.Write(1);
                 writer.Write(rows.Length);
-                writer.Write(SpectrumDataLoader.SpectrumLength);
+                writer.Write(spectrumLength);
                 for (int row = 0; row < rows.Length; row++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var rowValues = values.AsSpan(row * SpectrumDataLoader.SpectrumLength, SpectrumDataLoader.SpectrumLength);
+                    var rowValues = values.AsSpan(row * spectrumLength, spectrumLength);
                     foreach (float value in rowValues)
                     {
                         if (!float.IsFinite(value))
@@ -123,7 +127,7 @@ namespace MineraScope
                 if (!string.Equals(sample.SourceSha256, ComputeFileSha256(sample.FilePath, cancellationToken), StringComparison.Ordinal))
                     throw new TrainingInputChangedException($"学習データの固定中にファイルが変更されました: {sample.FilePath}");
             }
-            var info = new ClassificationTrainingDatasetInfo(1, rows.Length, SpectrumDataLoader.SpectrumLength, classNames,
+            var info = new ClassificationTrainingDatasetInfo(1, rows.Length, spectrumLength, classNames,
                 settings.ValidationSplit, DeepLearningDataSplitter.DefaultRandomState, trainIndices, validationIndices,
                 samples, preprocessing, ComputeFileSha256(dataPath, cancellationToken), "");
             info = info with { DatasetSha256 = ComputeInfoSha256(info) };
@@ -209,7 +213,7 @@ namespace MineraScope
         // 260908Codex: TensorFlow配列の確保前に、空の分割・ラベル不整合・インデックスの重複や欠落を拒否する。
         private static void ValidateInfo(ClassificationTrainingDatasetInfo info)
         {
-            if (info.SchemaVersion != 1 || info.SpectrumLength != SpectrumDataLoader.SpectrumLength || info.SampleCount < 2
+            if (info.SchemaVersion != 1 || info.SpectrumLength <= 0 || info.SampleCount < 2
                 || info.ClassNames is null || info.ClassNames.Length < 2 || info.ClassNames.Any(string.IsNullOrWhiteSpace)
                 || info.ClassNames.Distinct().Count() != info.ClassNames.Length || info.Samples?.Length != info.SampleCount
                 || info.TrainingIndices is not { Length: > 0 } || info.ValidationIndices is not { Length: > 0 }

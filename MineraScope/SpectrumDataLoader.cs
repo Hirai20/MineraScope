@@ -132,7 +132,8 @@ namespace MineraScope
         }
 
         // 260930Codex: 空入力と読込不能を予測側で区別できるよう、信号の状態を公開する。
-        public static float[]? LoadNormalizedSpectrum(string filePath, SpectrumPreprocessing? preprocessing, out bool hasSignal)
+        // 261202Codex: ファイルの点数は選択したモデルまたは学習条件と照合する。
+        public static float[]? LoadNormalizedSpectrum(string filePath, SpectrumPreprocessing? preprocessing, out bool hasSignal, int? spectrumLength = null)
         {
             hasSignal = false;
             if (!File.Exists(filePath))
@@ -142,7 +143,7 @@ namespace MineraScope
             float[]? values = EdsSpectrumReader.IsEdsFile(filePath)
                 ? CreateEdsValues(EdsSpectrumReader.TryReadCounts(filePath))
                 : EmsaSpectrumReader.Read<float>(filePath)?.Intensities;
-            if (values is null || values.Length != SpectrumLength)
+            if (values is null || values.Length != (spectrumLength ?? SpectrumLength))
                 return null;
 
             hasSignal = NormalizeSpectrum(values, preprocessing ?? SpectrumPreprocessing.None);
@@ -156,8 +157,8 @@ namespace MineraScope
             if (counts is null)
                 return null;
 
-            var values = new float[SpectrumLength];
-            for (int i = 0; i < SpectrumLength; i++)
+            var values = new float[counts.Length];
+            for (int i = 0; i < counts.Length; i++)
                 values[i] = counts[i];
 
             return values;
@@ -167,14 +168,15 @@ namespace MineraScope
         // 260626Claude: preprocessing 未指定は None。PTS クリック予測はモデルの前処理を渡す。
         // 260825Claude: 信号の有無を NormalizeInto と同じくここで返す。X 線が 1 つも無い範囲を呼び出し側で判定し直すと、
         //   同じ規則が 2 か所に分かれるうえ、マスク適用後の全ゼロ判定とマスク除外後の max 判定で意味がずれる。
-        public static float[]? CreateNormalizedSpectrum(PtsPixelSpectrum spectrum, SpectrumPreprocessing? preprocessing, out bool hasSignal)
+        // 261202Codex: PTSの読み取り形式とは独立に、推論モデルの入力長を検証する。
+        public static float[]? CreateNormalizedSpectrum(PtsPixelSpectrum spectrum, SpectrumPreprocessing? preprocessing, out bool hasSignal, int? spectrumLength = null)
         {
             hasSignal = false;
-            if (spectrum.ChannelCount != SpectrumLength)
+            if (spectrum.ChannelCount != (spectrumLength ?? SpectrumLength))
                 return null;
 
-            float[] values = new float[SpectrumLength];
-            for (int channel = 0; channel < SpectrumLength; channel++)
+            float[] values = new float[spectrum.ChannelCount];
+            for (int channel = 0; channel < values.Length; channel++)
                 values[channel] = spectrum.GetCount(channel);
 
             hasSignal = NormalizeSpectrum(values, preprocessing ?? SpectrumPreprocessing.None);
@@ -191,8 +193,9 @@ namespace MineraScope
         {
             ArgumentNullException.ThrowIfNull(destination);
 
-            if (counts.Length != SpectrumLength)
-                throw new ArgumentException($"{SpectrumLength} 点のスペクトルだけを正規化できます。", nameof(counts));
+            int spectrumLength = destination.GetLength(1);
+            if (counts.Length != spectrumLength)
+                throw new ArgumentException($"{spectrumLength} 点のスペクトルだけを正規化できます。", nameof(counts));
 
             var pp = preprocessing ?? SpectrumPreprocessing.None;
             int maskCount = pp.HasLowEnergyMask ? Math.Min(pp.MaskChannelCount, counts.Length) : 0;
@@ -236,8 +239,9 @@ namespace MineraScope
         private static float[]? LoadNormalizedSpectrumWithCancellation(
             string filePath,
             CancellationToken cancellationToken,
-            NormalizedSpectrumCache? cache = null,
-            SpectrumPreprocessing? preprocessing = null)
+            NormalizedSpectrumCache? cache,
+            SpectrumPreprocessing? preprocessing,
+            int spectrumLength)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (cache?.TryGet(filePath, out var cachedData) == true)
@@ -247,7 +251,7 @@ namespace MineraScope
             }
 
             // 260930Claude: 無信号は分類に使えないので、キャッシュへ入れず読めなかった場合と同じ扱いにします。
-            var data = LoadNormalizedSpectrum(filePath, preprocessing, out bool hasSignal);
+            var data = LoadNormalizedSpectrum(filePath, preprocessing, out bool hasSignal, spectrumLength);
             if (data is null || !hasSignal)
                 return null;
 
@@ -293,19 +297,22 @@ namespace MineraScope
 
         // 260507Codex: manifest の Completed から選ばれた spectrum だけを分類学習データへ変換します。
         // 260514Codex: spectrum ファイル単位の境界で分類データ読み込みのキャンセルを確認します。
+        // 261202Codex: 分類・定量の学習行列は指定した検出器のチャネル数で作成する。
         public static ClassificationLoadResult LoadClassificationData(
             IReadOnlyList<SpectrumTrainingPool> trainingPools,
             CancellationToken cancellationToken = default,
             NormalizedSpectrumCache? cache = null,
-            SpectrumPreprocessing? preprocessing = null)
+            SpectrumPreprocessing? preprocessing = null,
+            int? spectrumLength = null)
         {
             var samples = trainingPools
                 .SelectMany(pool => pool.Samples.Select(sample => new ClassificationLoadSample(sample, pool.MineralName)))
                 .ToArray();
+            int channelCount = spectrumLength ?? SpectrumLength;
             var labels = new List<string>(samples.Length);
             int parallelDegree = GetClassificationLoadParallelDegree(samples.Length);
 
-            var loadResults = LoadClassificationSpectraInParallel(samples, parallelDegree, cancellationToken, preprocessing);
+            var loadResults = LoadClassificationSpectraInParallel(samples, parallelDegree, cancellationToken, preprocessing, channelCount);
             var spectraList = new List<float[]>(samples.Length);
             var failures = new List<ClassificationLoadFailure>();
             var spectraToCache = cache is null ? null : new List<(string FilePath, float[] Values)>();
@@ -336,8 +343,8 @@ namespace MineraScope
 
             // 260903Codex: 成功0件と通常時の結果生成を共通化し、失敗一覧の組立てを一度だけにします。
             var spectra = spectraList.Count == 0
-                ? np.zeros(new Shape(0, SpectrumLength))
-                : CreateSpectraArray(spectraList);
+                ? np.zeros(new Shape(0, channelCount))
+                : CreateSpectraArray(spectraList, channelCount);
             if (spectraToCache is not null)
             {
                 foreach (var item in spectraToCache)
@@ -353,10 +360,12 @@ namespace MineraScope
             SpectrumTrainingPool trainingPool,
             CancellationToken cancellationToken = default,
             NormalizedSpectrumCache? cache = null,
-            SpectrumPreprocessing? preprocessing = null)
+            SpectrumPreprocessing? preprocessing = null,
+            int? spectrumLength = null)
         {
+            int channelCount = spectrumLength ?? SpectrumLength;
             if (trainingPool.EndmemberNames.Count == 0)
-                return (np.zeros(new Shape(0, SpectrumLength)), np.zeros(new Shape(0, 0)), null);
+                return (np.zeros(new Shape(0, channelCount)), np.zeros(new Shape(0, 0)), null);
 
             var componentOrder = trainingPool.EndmemberNames
                 .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -365,7 +374,7 @@ namespace MineraScope
                 .ToList();
 
             if (componentOrder.Count == 0)
-                return (np.zeros(new Shape(0, SpectrumLength)), np.zeros(new Shape(0, 0)), null);
+                return (np.zeros(new Shape(0, channelCount)), np.zeros(new Shape(0, 0)), null);
 
             var componentIndex = componentOrder
                 .Select((component, index) => new { component, index })
@@ -376,7 +385,7 @@ namespace MineraScope
 
             foreach (var sample in trainingPool.Samples)
             {
-                var data = LoadNormalizedSpectrumWithCancellation(sample.FilePath, cancellationToken, cache, preprocessing);
+                var data = LoadNormalizedSpectrumWithCancellation(sample.FilePath, cancellationToken, cache, preprocessing, channelCount);
                 if (data == null)
                     continue;
 
@@ -385,7 +394,7 @@ namespace MineraScope
             }
 
             if (spectraList.Count == 0)
-                return (np.zeros(new Shape(0, SpectrumLength)), np.zeros(new Shape(0, componentOrder.Count)), null);
+                return (np.zeros(new Shape(0, channelCount)), np.zeros(new Shape(0, componentOrder.Count)), null);
 
             float[,] labelsArray = new float[spectraList.Count, componentOrder.Count];
             for (int i = 0; i < labelsList.Count; i++)
@@ -400,7 +409,7 @@ namespace MineraScope
                 }
             }
 
-            return (CreateSpectraArray(spectraList), np.array(labelsArray), componentIndex);
+            return (CreateSpectraArray(spectraList, channelCount), np.array(labelsArray), componentIndex);
         }
 
         // 260607Codex: Keep the parser unchanged while overlapping the many small classification file opens.
@@ -409,7 +418,8 @@ namespace MineraScope
             IReadOnlyList<ClassificationLoadSample> samples,
             int parallelDegree,
             CancellationToken cancellationToken,
-            SpectrumPreprocessing? preprocessing)
+            SpectrumPreprocessing? preprocessing,
+            int spectrumLength)
         {
             var loadResults = new ClassificationSpectrumLoadResult[samples.Count];
             if (samples.Count == 0)
@@ -430,7 +440,8 @@ namespace MineraScope
                     loadResults[index] = LoadClassificationSpectrumWithRetry(
                         samples[index].Sample.FilePath,
                         options.CancellationToken,
-                        preprocessing);
+                        preprocessing,
+                        spectrumLength);
                 });
             }
             catch (AggregateException ex) when (ex.InnerExceptions.Count == 1)
@@ -446,14 +457,15 @@ namespace MineraScope
         private static ClassificationSpectrumLoadResult LoadClassificationSpectrumWithRetry(
             string filePath,
             CancellationToken cancellationToken,
-            SpectrumPreprocessing? preprocessing)
+            SpectrumPreprocessing? preprocessing,
+            int spectrumLength)
         {
             for (int attempt = 0; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var result = LoadClassificationSpectrum(filePath, preprocessing);
+                    var result = LoadClassificationSpectrum(filePath, preprocessing, spectrumLength);
                     cancellationToken.ThrowIfCancellationRequested();
                     return result;
                 }
@@ -474,7 +486,8 @@ namespace MineraScope
         // 260902Codex: 形式不一致は再試行せず、I/O 例外だけを外側の短時間リトライへ渡します。
         private static ClassificationSpectrumLoadResult LoadClassificationSpectrum(
             string filePath,
-            SpectrumPreprocessing? preprocessing)
+            SpectrumPreprocessing? preprocessing,
+            int spectrumLength)
         {
             // 261202Codex: EDSとEMSAの形式エラーを区別し、読み取った数値は同じ点数検査へ渡す。
             bool isEds = EdsSpectrumReader.IsEdsFile(filePath);
@@ -488,7 +501,7 @@ namespace MineraScope
                         ? ClassificationLoadFailureKind.EdsLayoutMismatch
                         : ClassificationLoadFailureKind.EmsaFormatMismatch));
 
-            if (values.Length != SpectrumLength)
+            if (values.Length != spectrumLength)
                 return new ClassificationSpectrumLoadResult(
                     Spectrum: null,
                     Failure: new ClassificationLoadFailure(filePath, ClassificationLoadFailureKind.PointCountMismatch, ActualPointCount: values.Length));
@@ -540,12 +553,12 @@ namespace MineraScope
             ClassificationLoadFailure? Failure);
 
         // 260430Codex: 分類・回帰で共通のスペクトル配列化処理を 1 か所にまとめます。
-        private static NDArray CreateSpectraArray(IReadOnlyList<float[]> spectraList)
+        private static NDArray CreateSpectraArray(IReadOnlyList<float[]> spectraList, int spectrumLength)
         {
-            float[,] spectraArray = new float[spectraList.Count, SpectrumLength];
+            float[,] spectraArray = new float[spectraList.Count, spectrumLength];
             for (int i = 0; i < spectraList.Count; i++)
             {
-                for (int j = 0; j < SpectrumLength; j++)
+                for (int j = 0; j < spectrumLength; j++)
                     spectraArray[i, j] = spectraList[i][j];
             }
 

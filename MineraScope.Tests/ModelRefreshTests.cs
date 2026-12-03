@@ -51,6 +51,8 @@ namespace MineraScope.Tests
             TestAssert.Equal(0, service.PredictTop1Batch(root, new float[1, SpectrumDataLoader.SpectrumLength], CancellationToken.None, false)[0],
                 "Map preparation reloads the overwritten classifier before chunk inference.");
             TestAssert.True(ReferenceEquals(mapModel, CachedModel(service)), "Map chunks reuse the prepared classifier.");
+            // 261202Codex: 分類器と保存した検出器の長さが違うとき、予測開始前に理由を返す。
+            RejectsMismatchedDetectorProfile(root, classification, service, spectrum.Length);
             var timer = Stopwatch.StartNew();
             ModelArtifactFingerprint.Compute(classification);
             timer.Stop();
@@ -70,7 +72,8 @@ namespace MineraScope.Tests
             TensorFlowExecutor.Run(() =>
             {
                 var factory = typeof(DeepLearning).GetMethod(factoryName, BindingFlags.NonPublic | BindingFlags.Static)!;
-                var model = (Model)factory.Invoke(null, new object[] { 2 })!;
+                // 261202Codex: この検証では検出器情報を持たない旧来の入力長のモデルを作る。
+                var model = (Model)factory.Invoke(null, new object[] { 2, SpectrumAxis.Default.ChannelCount })!;
                 var weights = model.get_weights();
                 var replacement = weights.Select(weight => np.array(new float[weight.ToArray<float>().Length]).reshape(weight.shape)).ToList();
                 replacement[^1].Dispose();
@@ -86,6 +89,29 @@ namespace MineraScope.Tests
         }
 
         // 260930Codex: Verify cache reuse directly instead of relying on unstable timing thresholds.
+        // 261202Codex: 入力長の不一致を直接通知し、正しいメタデータに戻せば再読込できることを確認する。
+        private static void RejectsMismatchedDetectorProfile(string root, string classification,
+            MineralClassificationPredictionService service, int spectrumLength)
+        {
+            int wrongLength = spectrumLength * 2;
+            new DetectorProfile { ChannelCount = wrongLength }.WriteToModelFolder(classification);
+            TestAssert.Throws<InvalidDataException>(() =>
+            {
+                try { service.GetLabelNames(root); }
+                catch (InvalidDataException exception)
+                {
+                    TestAssert.True(exception.Message.Contains($"{spectrumLength} 点", StringComparison.Ordinal)
+                        && exception.Message.Contains($"{wrongLength} 点", StringComparison.Ordinal),
+                        "The model load error must identify both input lengths.");
+                    throw;
+                }
+            }, "A detector profile with the wrong input length must fail at model load time.");
+
+            File.Delete(Path.Combine(classification, DetectorProfile.FileName));
+            TestAssert.SequenceEqual(["First", "Second"], service.GetLabelNames(root),
+                "Restoring the legacy metadata must allow the classifier to load again.");
+        }
+
         private static object CachedModel(MineralClassificationPredictionService service) =>
             typeof(MineralClassificationPredictionService).GetField("_classificationModel", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(service)!;
     }

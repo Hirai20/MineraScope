@@ -46,7 +46,9 @@ namespace MineraScope
             // 260626Claude: モデルの前処理を読み、学習時と同じ低エネルギーマスクを予測へ自動適用する。
             //   回帰のみは選択フォルダ自体、分類経路は分類サブフォルダの preprocessing.json を正とする(同一 run なら回帰側と一致)。
             string preprocessingFolder = regressionOnly ? modelPath : ModelArtifactPaths.GetClassificationFolder(modelPath);
-            var preprocessing = SpectrumPreprocessing.LoadFromModelFolder(preprocessingFolder);
+            // 261202Codex: ファイル読込と推論で、選択モデルのチャネル数を共用する。
+            int spectrumLength = DetectorProfile.LoadModelAxis(preprocessingFolder).ChannelCount;
+            var preprocessing = SpectrumPreprocessing.LoadFromModelFolder(preprocessingFolder, spectrumLength);
             _log($"前処理: {preprocessing.Describe()}");
             // 261016Codex: 分類器の破損はファイルごとの失敗にせず、開始前に一度検証して停止する。
             if (!regressionOnly)
@@ -80,7 +82,7 @@ namespace MineraScope
                 bool hasSignal;
                 try
                 {
-                    spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing, out hasSignal);
+                    spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing, out hasSignal, spectrumLength);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {

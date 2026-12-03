@@ -34,18 +34,22 @@ namespace MineraScope
 
         // 260626Claude: この検証ブランチでは学習時に常に低エネルギーマスクを掛ける(env トグルは作らない)。
         //   オン/オフは Git のブランチ/savepoint で管理する。
-        public static SpectrumPreprocessing ForTraining() =>
-            FromCutoffEv(TrainingMaskCutoffEv, LowEnergyMaskOrder.Pre);
+        // 261202Codex: 学習時の低エネルギーマスクは検出器軸から換算する。
+        public static SpectrumPreprocessing ForTraining(SpectrumAxis? axis = null) =>
+            FromCutoffEv(TrainingMaskCutoffEv, LowEnergyMaskOrder.Pre, axis);
 
         // 260626Claude: <=cutoffEv のチャンネル数を求める。350eV / 10eV-per-ch なら ch0..35 の 36ch。
-        public static SpectrumPreprocessing FromCutoffEv(double cutoffEv, LowEnergyMaskOrder order)
+        public static SpectrumPreprocessing FromCutoffEv(double cutoffEv, LowEnergyMaskOrder order, SpectrumAxis? axis = null)
         {
             if (cutoffEv <= 0)
                 return None;
 
-            // 260803Codex: 既定軸の逆変換を使い、従来の floor(350 / 10) + 1 と同じ 36 ch を得ます。
-            int channels = (int)Math.Floor(SpectrumAxis.Default.ChannelAt(cutoffEv)) + 1;
-            return new SpectrumPreprocessing(channels, order);
+            var spectrumAxis = axis ?? SpectrumAxis.Default;
+            double channels = Math.Max(0, Math.Floor(spectrumAxis.ChannelAt(cutoffEv)) + 1);
+            if (channels >= spectrumAxis.ChannelCount)
+                throw new InvalidDataException($"低エネルギーマスク ({cutoffEv:G} eV) の後にスペクトルが残りません。");
+
+            return new SpectrumPreprocessing((int)channels, order);
         }
 
         // 260626Claude: 先頭 MaskChannelCount チャンネル(<=指定eV)を 0 にする。配列長を超えないようクランプ。
@@ -77,13 +81,14 @@ namespace MineraScope
         //   既存モデル(記録無し)は None = マスク無しで従来どおり判定される。
         // 260930Claude: 「記録が無い」と「記録はあるが読めない」を分けます。以前はどちらも None へ落ちたため、
         //   マスクありで学習したモデルの記録が壊れると、マスク無しのスペクトルで推論を続けていました。
-        public static SpectrumPreprocessing LoadFromModelFolder(string modelFolder)
+        // 261202Codex: すでにモデル軸を読んだ経路では同じ長さでマスクを検査する。
+        public static SpectrumPreprocessing LoadFromModelFolder(string modelFolder, int? spectrumLength = null)
         {
             if (string.IsNullOrWhiteSpace(modelFolder))
                 return None;
 
             string path = Path.Combine(modelFolder, FileName);
-            return File.Exists(path) ? ReadFile(path) : None;
+            return File.Exists(path) ? ReadFile(path, spectrumLength ?? DetectorProfile.LoadModelAxis(modelFolder).ChannelCount) : None;
         }
 
         // 260930Claude: 記録を解釈する唯一の場所。未対応の版・欠けた項目・未知の order は None へ落とさず拒否します。
@@ -91,7 +96,7 @@ namespace MineraScope
         // 260930Codex: 既存のJSONの大文字・小文字を区別しない契約を保ち、不正なレコードを拒否する。
         // 260930Claude: 読み書きで同じ DTO を使うので、項目名を変えても書き手と読み手がずれません。
         //   大文字小文字の吸収と項目名の綴りは JsonOptions が引き続き受け持ちます。
-        public static SpectrumPreprocessing ReadFile(string path)
+        public static SpectrumPreprocessing ReadFile(string path, int? spectrumLength = null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -113,7 +118,7 @@ namespace MineraScope
                 return None;
 
             InvalidDataException Invalid() => new($"モデルの低エネルギーマスク記録が不正です: {path}");
-            if (mask.CutoffChannels < 1 || mask.CutoffChannels >= SpectrumAxis.Default.ChannelCount)
+            if (mask.CutoffChannels < 1 || mask.CutoffChannels >= (spectrumLength ?? SpectrumAxis.Default.ChannelCount))
                 throw Invalid();
 
             return mask.Order?.ToLowerInvariant() switch

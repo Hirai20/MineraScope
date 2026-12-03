@@ -130,8 +130,9 @@ namespace MineraScope.Tests
                 "A missing list is reported instead of using default values.");
 
             string invalidFolder = Folder(fixture, "invalid");
-            var invalid = DetectorProfileRegistry.Load(Loaded(CurrentSettingsJson.Replace("\"ChannelCount\": 2048", "\"ChannelCount\": 4096", StringComparison.Ordinal)), invalidFolder);
-            TestAssert.True(!invalid.WasStored && invalid.LoadError!.Contains("ChannelCount", StringComparison.Ordinal) && !File.Exists(ListPath(invalidFolder)),
+            // 261202Codex: 旧移行は未設定の入力長を補完するため、値が範囲外のゼロオフセットで異常を検証する。
+            var invalid = DetectorProfileRegistry.Load(Loaded(CurrentSettingsJson.Replace("\"ZeroOffset\": 0", "\"ZeroOffset\": 10001", StringComparison.Ordinal)), invalidFolder);
+            TestAssert.True(!invalid.WasStored && invalid.LoadError!.Contains("ZeroOffset", StringComparison.Ordinal) && !File.Exists(ListPath(invalidFolder)),
                 "Invalid current values are not migrated.");
         }
 
@@ -370,7 +371,8 @@ namespace MineraScope.Tests
         {
             using var fixture = new TestFixture();
             var wrongChannels = Named("wrong-channels");
-            wrongChannels.ChannelCount = 4096;
+            // 261202Codex: 一覧ではチャネル数0を明示的な不正値として扱う。
+            wrongChannels.ChannelCount = 0;
             var zeroWidth = Named("zero-width");
             zeroWidth.ChannelWidth = 0;
             WriteList(fixture.Root, Named("good"), wrongChannels, zeroWidth);
@@ -418,8 +420,16 @@ namespace MineraScope.Tests
 
             var invalid = DetectorWindowTests.CreateExampleProfile();
             invalid.Name = "invalid";
-            invalid.ChannelCount = 4096;
+            // 261202Codex: 正の異なるチャネル数は登録して再読込できる。
+            invalid.ChannelCount = 0;
             TestAssert.Throws<InvalidDataException>(() => registry.Register(invalid, overwrite: false), "Invalid values are not registered.");
+            var wide = Named("wide");
+            wide.ChannelCount = 4096;
+            TestAssert.Equal(DetectorProfileRegistrationOutcome.Added, registry.Register(wide, overwrite: false).Outcome,
+                "A 4096-channel profile may be registered.");
+            TestAssert.True(Reload(fixture).TryResolve(wide.Name, out var savedWide, out _) && savedWide.ChannelCount == 4096,
+                "A saved 4096-channel profile preserves its channel count.");
+            TestAssert.True(registry.Remove(wide.Name), "The new detector can be removed.");
             TestAssert.True(registry.Remove("no-grid") && !registry.Remove("no-grid"), "A registered detector is removed once.");
             TestAssert.SequenceEqual(["test", calibrated.Name], Reload(fixture).Names, "Only the remaining detectors are saved.");
         }
