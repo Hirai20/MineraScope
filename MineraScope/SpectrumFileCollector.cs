@@ -39,9 +39,25 @@ namespace MineraScope
 
         // 260416Codex: 判定対象に使う拡張子判定をワークフロー内へ集約します。
         // 260613Claude: バイナリ .eds も判定対象に含める。
-        private static bool IsSpectrumFile(string path) =>
-            path.EndsWith(".msa", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".emsa", StringComparison.OrdinalIgnoreCase)
-            || path.EndsWith(".eds", StringComparison.OrdinalIgnoreCase);
+        // 261203Codex: 開けない TXT も候補に残し、ファイルごとの結果に読み込み失敗を表示する。
+        private static bool IsSpectrumFile(string path)
+        {
+            if (path.EndsWith(".msa", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".emsa", StringComparison.OrdinalIgnoreCase)
+                || EdsSpectrumReader.IsEdsFile(path))
+                return true;
+
+            if (!path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            try
+            {
+                return EmsaSpectrumReader.HasFormatHeader(path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return true;
+            }
+        }
     }
 }

@@ -21,6 +21,13 @@ Run:
 dotnet run --project MineraScope\MineraScope.csproj
 ```
 
+<!-- 261203Codex: 公開版のスペクトル入力形式とファイル単位のエラー処理を説明する。 -->
+## 実測スペクトルの読み込み
+
+分類画面に `.msa`、`.emsa`、JEOLの `.eds`、または `#FORMAT: EMSA/MAS Spectral Data File` で始まる `.txt` をドラッグ＆ドロップできます。EMSA/MASはISO 22029のY形式とXY形式に対応し、1行に複数点がある場合も読み込みます。`#DATATYPE` がない `.msa` と `.emsa` は1行に強度が1つの形式を読み込みます。分類・定量にはファイル順の強度を使い、点数をモデルの入力と照合します。
+
+使用中などで開けない `.txt` は結果一覧にファイル名と読み込み失敗を表示し、同じバッチの残りのファイルを処理します。
+
 <!-- 261106Codex: 公開版も改変しないNIST公式版の直接起動へ移す。 -->
 <!-- 261030Claude: DTSA-IIは同梱せず、NIST公式版を改変せずに使う。 -->
 ## DTSA-II

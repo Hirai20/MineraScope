@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
@@ -32,6 +31,9 @@ namespace MineraScope
         {
             PointCountMismatch,
             EdsLayoutMismatch,
+            // 261202Codex: MSA/EMSAの形式エラーを点数不一致と区別する。
+            EmsaFormatMismatch,
+
             ReadFailure,
             // 260930Claude: 全ゼロ、またはマスク後に信号が残らない入力。学習させるとそのラベルを歪めます。
             NoSignal
@@ -139,8 +141,8 @@ namespace MineraScope
             // 260613Claude: バイナリ .eds は専用リーダーで int カウント列を取り、テキスト .msa と同じ正規化に合流させる。
             float[]? values = EdsSpectrumReader.IsEdsFile(filePath)
                 ? CreateEdsValues(EdsSpectrumReader.TryReadCounts(filePath))
-                : LoadMsaValues(filePath);
-            if (values is null)
+                : EmsaSpectrumReader.Read<float>(filePath)?.Intensities;
+            if (values is null || values.Length != SpectrumLength)
                 return null;
 
             hasSignal = NormalizeSpectrum(values, preprocessing ?? SpectrumPreprocessing.None);
@@ -159,13 +161,6 @@ namespace MineraScope
                 values[i] = counts[i];
 
             return values;
-        }
-
-        // 260613Claude: .msa の数値行を読み、点数が一致しない場合は null を返す。
-        private static float[]? LoadMsaValues(string filePath)
-        {
-            var data = LoadMsaFile(filePath);
-            return data.shape[0] != SpectrumLength ? null : data.ToArray<float>();
         }
 
         // 260521Codex: PTS の 1 画素スペクトルを、学習済みモデルが使うのと同じ 2048 点の正規化済み入力へ変換する。
@@ -294,29 +289,6 @@ namespace MineraScope
                     return true;
 
             return false;
-        }
-
-        // 260430Codex: MSA/EMSA の数値行だけを NDArray に変換します。
-        public static NDArray LoadMsaFile(string filePath)
-        {
-            var yValues = new List<float>();
-
-            using var reader = new StreamReader(filePath);
-            string? line;
-            while ((line = reader.ReadLine()) != null)
-            {
-                line = line.Trim();
-
-                if (string.IsNullOrEmpty(line) || line.StartsWith("#"))
-                    continue;
-
-                line = line.TrimEnd(',');
-
-                if (float.TryParse(line, NumberStyles.Float, CultureInfo.InvariantCulture, out float value))
-                    yValues.Add(value);
-            }
-
-            return np.array(yValues.ToArray());
         }
 
         // 260507Codex: manifest の Completed から選ばれた spectrum だけを分類学習データへ変換します。
@@ -504,31 +476,22 @@ namespace MineraScope
             string filePath,
             SpectrumPreprocessing? preprocessing)
         {
-            float[] values;
-            if (EdsSpectrumReader.IsEdsFile(filePath))
-            {
-                int[]? counts = EdsSpectrumReader.ReadCounts(filePath);
-                if (counts is null)
-                    return new ClassificationSpectrumLoadResult(
-                        Spectrum: null,
-                        Failure: new ClassificationLoadFailure(filePath, ClassificationLoadFailureKind.EdsLayoutMismatch));
+            // 261202Codex: EDSとEMSAの形式エラーを区別し、読み取った数値は同じ点数検査へ渡す。
+            bool isEds = EdsSpectrumReader.IsEdsFile(filePath);
+            float[]? values = isEds
+                ? CreateEdsValues(EdsSpectrumReader.ReadCounts(filePath))
+                : EmsaSpectrumReader.Read<float>(filePath)?.Intensities;
+            if (values is null)
+                return new ClassificationSpectrumLoadResult(
+                    Spectrum: null,
+                    Failure: new ClassificationLoadFailure(filePath, isEds
+                        ? ClassificationLoadFailureKind.EdsLayoutMismatch
+                        : ClassificationLoadFailureKind.EmsaFormatMismatch));
 
-                values = CreateEdsValues(counts)!;
-            }
-            else
-            {
-                var data = LoadMsaFile(filePath);
-                int actualPointCount = (int)data.shape[0];
-                if (actualPointCount != SpectrumLength)
-                    return new ClassificationSpectrumLoadResult(
-                        Spectrum: null,
-                        Failure: new ClassificationLoadFailure(
-                            filePath,
-                            ClassificationLoadFailureKind.PointCountMismatch,
-                            ActualPointCount: actualPointCount));
-
-                values = data.ToArray<float>();
-            }
+            if (values.Length != SpectrumLength)
+                return new ClassificationSpectrumLoadResult(
+                    Spectrum: null,
+                    Failure: new ClassificationLoadFailure(filePath, ClassificationLoadFailureKind.PointCountMismatch, ActualPointCount: values.Length));
 
             // 260930Claude: 学習も無信号を受け取らないようにします。全ゼロ行はどのラベルにも中身が無く、
             //   そのまま学習すると該当クラスの平均と距離統計を歪めます。

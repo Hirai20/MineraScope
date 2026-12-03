@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
 using System.Drawing;
-using System.Globalization;
 // 260424Codex: FormMain 側で共通パスの既定値を組み立てるために IO helper を使います。
 using System.IO;
 using System.Text;
@@ -557,33 +556,17 @@ namespace MineraScope
 
         // 260427Codex: EMSA/MSA の Y データを読み、ヘッダーがあればエネルギー軸へ変換します。
         // 260613Claude: バイナリ .eds はテキストとして読めないため専用パーサで Profile を組み立てる。
+        // 261202Codex: 分類と同じEMSAリーダーで全点を読み、グラフにはファイルの軸を使う。
         private static Profile ReadSpectrumProfile(string filePath)
         {
             if (EdsSpectrumReader.IsEdsFile(filePath))
                 return ReadEdsSpectrumProfile(filePath);
 
-            double xPerChannel = 1.0;
-            double offset = 0.0;
-            var points = new List<PointD>();
-
-            foreach (string rawLine in File.ReadLines(filePath))
-            {
-                string line = rawLine.Trim();
-
-                if (string.IsNullOrEmpty(line))
-                    continue;
-
-                if (line.StartsWith("#", StringComparison.Ordinal))
-                {
-                    UpdateSpectrumAxisHeader(line, ref xPerChannel, ref offset);
-                    continue;
-                }
-
-                if (!TryReadSpectrumPoint(line, points.Count, xPerChannel, offset, out var point))
-                    continue;
-
-                points.Add(point);
-            }
+            var spectrum = EmsaSpectrumReader.Read<double>(filePath, includeAxis: true)
+                ?? throw new InvalidDataException("EMSA/MSA スペクトルを読み込めませんでした。");
+            var points = new List<PointD>(spectrum.Intensities.Length);
+            for (int channel = 0; channel < spectrum.Intensities.Length; channel++)
+                points.Add(new PointD(spectrum.CoordinateAt(channel), spectrum.Intensities[channel]));
 
             return new Profile { Pt = points };
         }
@@ -601,68 +584,6 @@ namespace MineraScope
                 points.Add(new PointD(channel * EdsSpectrumReader.EnergyPerChannelEv, counts[channel]));
 
             return new Profile { Pt = points };
-        }
-
-        // 260427Codex: 1列の Y データと、2列の X/Y データの両方をグラフ点へ変換します。
-        private static bool TryReadSpectrumPoint(
-            string line,
-            int channelIndex,
-            double xPerChannel,
-            double offset,
-            out PointD point)
-        {
-            point = new PointD();
-
-            string[] values = line.TrimEnd(',').Split(
-                [' ', '\t', ','],
-                StringSplitOptions.RemoveEmptyEntries);
-
-            if (values.Length == 0)
-                return false;
-
-            if (!double.TryParse(values[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double firstValue))
-                return false;
-
-            if (values.Length >= 2
-                && double.TryParse(values[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double secondValue))
-            {
-                point = new PointD(firstValue, secondValue);
-                return true;
-            }
-
-            double energy = offset + channelIndex * xPerChannel;
-            point = new PointD(energy, firstValue);
-            return true;
-        }
-
-        // 260427Codex: EMSA ヘッダーの XPERCHAN/OFFSET だけを拾い、グラフの X 軸に使います。
-        private static void UpdateSpectrumAxisHeader(string line, ref double xPerChannel, ref double offset)
-        {
-            if (TryReadHeaderDouble(line, "#XPERCHAN", out double parsedXPerChannel))
-            {
-                xPerChannel = parsedXPerChannel;
-                return;
-            }
-
-            if (TryReadHeaderDouble(line, "#OFFSET", out double parsedOffset))
-                offset = parsedOffset;
-        }
-
-        // 260427Codex: "#KEY : value" 形式のヘッダー値を InvariantCulture で読み取ります。
-        private static bool TryReadHeaderDouble(string line, string key, out double value)
-        {
-            value = 0.0;
-
-            if (!line.StartsWith(key, StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            int separatorIndex = line.IndexOf(':');
-
-            if (separatorIndex < 0 || separatorIndex + 1 >= line.Length)
-                return false;
-
-            string text = line[(separatorIndex + 1)..].Trim().TrimEnd('.');
-            return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
         }
 
         // 260620Claude: 読み込んだ全スペクトルの予測結果を、分析用 CSV と閲覧用 TXT の2ファイルへ書き出す。

@@ -660,6 +660,9 @@ namespace MineraScope
                     $"点数不一致（{failure.ActualPointCount} / {SpectrumLength}点）",
                 SpectrumDataLoader.ClassificationLoadFailureKind.EdsLayoutMismatch =>
                     "EDSレイアウト不一致",
+                // 261202Codex: EMSA/MSAの読込形式エラーに、EDSとは別の理由を表示する。
+                SpectrumDataLoader.ClassificationLoadFailureKind.EmsaFormatMismatch =>
+                    "EMSA/MSA形式不一致",
                 SpectrumDataLoader.ClassificationLoadFailureKind.ReadFailure =>
                     $"読み取り失敗（{failure.ExceptionType ?? "原因不明"}）",
                 // 260930Claude: 読めてはいるので、読み取り失敗と区別して原因を示します。

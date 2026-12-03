@@ -278,7 +278,7 @@
             textBoxAnalysisResult.ScrollBars = ScrollBars.Both;
             textBoxAnalysisResult.Size = new Size(481, 106);
             textBoxAnalysisResult.TabIndex = 112;
-            textBoxAnalysisResult.Text = ".msa / .emsa / .eds ファイルをファイルドラッグ＆ドロップしてください。";
+            textBoxAnalysisResult.Text = "スペクトルファイル（.msa、.emsa、.eds、EMSA形式の .txt）をドラッグ＆ドロップしてください。";
             // 
             // panel1
             // 

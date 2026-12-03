@@ -60,9 +60,7 @@ namespace MineraScope
             for (int i = 0; i < files.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                items.Add(regressionOnly
-                    ? PredictRegressionOnly(regressionService, modelPath, regressionMineral!, files[i], preprocessing)
-                    : PredictOne(classificationService, regressionService, modelPath, files[i], preprocessing, regressionFolderCache));
+                items.Add(PredictFile(files[i]));
 
                 if ((i + 1) % ProgressInterval == 0 && i + 1 != files.Count)
                     _log($"{verb}中 {i + 1}/{files.Count}");
@@ -74,6 +72,30 @@ namespace MineraScope
                 : $"{verb}が完了しました（{files.Count} 件中 {failed} 件失敗）。");
 
             return new SpectrumPredictionBatch(modelName, items);
+
+            // 261203Codex: ファイルを開けないときはその1件の失敗として記録し、同じバッチの処理を続ける。
+            SpectrumPredictionItem PredictFile(string filePath)
+            {
+                float[]? spectrum;
+                bool hasSignal;
+                try
+                {
+                    spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing, out hasSignal);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    return Failed(filePath, $"スペクトルを開けませんでした: {filePath}");
+                }
+
+                if (spectrum is null)
+                    return Failed(filePath, "スペクトルを読み込めませんでした。");
+                if (!hasSignal)
+                    return Failed(filePath, NoSignalMessage);
+
+                return regressionOnly
+                    ? PredictRegressionOnly(regressionService, modelPath, regressionMineral!, filePath, spectrum)
+                    : PredictOne(classificationService, regressionService, modelPath, filePath, spectrum, regressionFolderCache);
+            }
         }
 
         // 260623Claude: 選択フォルダ自体が回帰モデルか判定する。modelType.txt を正とし、無い旧モデルは componentIndex.json + 分類サブフォルダ無しで代替判定する。
@@ -110,15 +132,8 @@ namespace MineraScope
             string regressionModelPath,
             string mineralName,
             string filePath,
-            SpectrumPreprocessing preprocessing)
+            float[] spectrum)
         {
-            // 260930Codex: 無信号スペクトルを分類・定量の推論へ渡さない。
-            float[]? spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing, out bool hasSignal);
-            if (spectrum is null)
-                return Failed(filePath, "スペクトルを読み込めませんでした。");
-            if (!hasSignal)
-                return Failed(filePath, NoSignalMessage);
-
             try
             {
                 // 260930Codex: This service is created for this batch, so do not hash the same regressor for every file.
@@ -138,16 +153,9 @@ namespace MineraScope
             MineralRegressionPredictionService regressionService,
             string modelPath,
             string filePath,
-            SpectrumPreprocessing preprocessing,
+            float[] spectrum,
             Dictionary<string, string[]> regressionFolderCache)
         {
-            // 260930Codex: 無信号スペクトルを分類・定量の推論へ渡さない。
-            float[]? spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing, out bool hasSignal);
-            if (spectrum is null)
-                return Failed(filePath, "スペクトルを読み込めませんでした。");
-            if (!hasSignal)
-                return Failed(filePath, NoSignalMessage);
-
             MineralClassificationPredictionResult classification;
             try
             {

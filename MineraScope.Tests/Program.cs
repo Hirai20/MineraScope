@@ -110,6 +110,8 @@ namespace MineraScope.Tests
                 ("Classification dropout policy and persistence", ClassificationDropoutTests.Run),
                 // 261016Codex: 前処理記録の互換性と破損拒否を通常テストへ追加する。
                 ("Model preprocessing metadata integrity", SpectrumPreprocessingTests.Run),
+                // 261203Codex: 公開版のスペクトル形式と、ファイル別の読み込み失敗を検証する。
+                ("EMSA Y/XY input compatibility", EmsaSpectrumTests.Run),
                 // 261016Codex: 分類の開始条件はネイティブ学習なしでも検証する。
                 ("Classification training prerequisites", TrainingSampleRequirementsTests.Run),
                 // 261021Claude: 保存先の深さはネイティブ学習なしで検査する。
