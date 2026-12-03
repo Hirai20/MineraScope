@@ -17,6 +17,10 @@
             {
                 components.Dispose();
             }
+            // 261203Codex: 非表示化とは独立に、フォームの破棄で保持している分類器とOCNを解放する。
+            if (disposing)
+                _classificationService.Dispose();
+
             base.Dispose(disposing);
         }
 

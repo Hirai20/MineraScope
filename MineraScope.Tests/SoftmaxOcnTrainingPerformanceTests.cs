@@ -60,27 +60,26 @@ namespace MineraScope.Tests
                     actual.Values.Select(BitConverter.SingleToInt32Bits), "Cached nearest inputs are bit-identical.");
                 TestAssert.Equal(expected.Unknown, actual.IsUnknown, "Validation target and row order are unchanged.");
             }
-            var head = new SoftmaxOcnHead(new Random(11), width);
-            // 261109Codex: 更新するのはheadだけなので、各stepに渡す固定の入力と正解を一度だけ用意する。
-            var trainingInputs = reference.Select(input => input.Values).ToList();
-            var trainingTargets = reference.Select(input => input.Unknown
-                ? SoftmaxOcnHead.UnknownOutput : SoftmaxOcnHead.KnownOutput).ToList();
+            // 261203Codex: 通常テストでは更新を模したスコアで、キャッシュするのが入力だけであることを確認する。
+            int scoreStep = 0;
+            float Predict(float[] values) => (values[0] + scoreStep) % 3 / 3f;
+            float[] PredictBatch(IReadOnlyList<float[]> rows) => rows.Select(Predict).ToArray();
             for (int step = 0; step < 3; step++)
             {
                 long knownCorrect = 0, knownTotal = 0, unknownCorrect = 0, unknownTotal = 0;
                 foreach (var input in reference)
                 {
-                    bool prediction = head.Predict(input.Values) > .5;
+                    bool prediction = Predict(input.Values) > .5;
                     if (input.Unknown) { unknownTotal++; if (prediction) unknownCorrect++; }
                     else { knownTotal++; if (!prediction) knownCorrect++; }
                 }
                 TestAssert.Equal(((double)knownCorrect / knownTotal, (double)unknownCorrect / unknownTotal),
-                    SoftmaxOcnHeadTraining.Validate(head, cached, CancellationToken.None), "Cached validation applies the current head exactly.");
-                head.TrainStep(trainingInputs, trainingTargets);
+                    SoftmaxOcnHeadTraining.Validate(PredictBatch, cached, CancellationToken.None), "Cached validation applies the current head exactly.");
+                scoreStep++;
             }
             TestAssert.Throws<OperationCanceledException>(() => SoftmaxOcnHeadTraining.PrepareValidation(features, groups, masks, width, cancelled),
                 "Validation preparation honors cancellation.");
-            TestAssert.Throws<OperationCanceledException>(() => SoftmaxOcnHeadTraining.Validate(head, cached, cancelled),
+            TestAssert.Throws<OperationCanceledException>(() => SoftmaxOcnHeadTraining.Validate(PredictBatch, cached, cancelled),
                 "Validation inference honors cancellation.");
         }
     }

@@ -8,7 +8,8 @@ namespace MineraScope
 {
     // 260522Codex: 正規化済みスペクトルに、保存済みAllMinerals分類モデルを適用する。
     // 260608Claude: predict()→Apply 解決後の per-call 詳細トレース(predict-single/batch-*, labels-*, model-cache-hit)を撤去し、tf-lock/model-load 等の診断要所だけ残す。
-    internal sealed class MineralClassificationPredictionService
+    // 261203Codex: このサービスが読み込んだOCNのsessionを所有する。
+    internal sealed class MineralClassificationPredictionService : IDisposable
     {
         private string? _loadedClassificationPath;
         // 260930Codex: 単発予測と、マップがラベルを取得する際の1回に、内容の識別情報を確認する。
@@ -267,20 +268,29 @@ namespace MineraScope
 
             var embeddings = _featureExtractor.Transform(batch, rows);
             var detector = _unknownDetector;
+            // 261203Codex: 並列workerは距離特徴量だけを作り、TensorFlowは呼び出し元の専用スレッドで一括実行する。
+            if (_savedHead is { } head)
+            {
+                var inputs = new float[rows][];
+                Parallel.For(0, rows, () => (Embedding: new float[detector.EmbeddingDim], Distances: new double[detector.LabelCount]), (row, _, buffers) =>
+                {
+                    for (int column = 0; column < buffers.Embedding.Length; column++)
+                        buffers.Embedding[column] = embeddings[row, column];
+                    detector.Distances(buffers.Embedding, buffers.Distances);
+                    inputs[row] = SoftmaxOcnHeadFeatures.Nearest(
+                        SoftmaxOcnHeadFeatures.TransformAll(buffers.Distances, detector.Thresholds), null, head.InputCount);
+                    return buffers;
+                }, _ => { });
+                float[] scores = head.PredictBatch(inputs);
+                for (int row = 0; row < rows; row++)
+                    if (scores[row] > .5) results[row] = PtsClassificationMapResult.UnknownLabelId;
+                return;
+            }
+
             // 260810Claude: 行ごとに独立した数値計算 (TF 呼び出しなし) なので並列化する。書き込み先も行ごとに異なる。
             Parallel.For(0, rows, () => new double[detector.EmbeddingDim], (row, _, diff) =>
             {
-                // 261001Codex: マップも単発スペクトル推論と同じ保存済みheadと判定境界を使う。
-                bool isUnknown;
-                if (_savedHead is null)
-                    isUnknown = detector.Evaluate(embeddings, row, diff).IsUnknown;
-                else
-                {
-                    var embedding = new float[detector.EmbeddingDim];
-                    for (int column = 0; column < embedding.Length; column++) embedding[column] = embeddings[row, column];
-                    isUnknown = EvaluateUnknown(embedding, _savedHead).IsUnknown;
-                }
-                if (isUnknown)
+                if (detector.Evaluate(embeddings, row, diff).IsUnknown)
                     results[row] = PtsClassificationMapResult.UnknownLabelId;
                 return diff;
             }, _ => { });
@@ -366,8 +376,8 @@ namespace MineraScope
             {
                 if (!HasUnknownDetector) throw new InvalidDataException("OCN判定器に必要な距離検知器を読み込めません。");
                 var artifact = SoftmaxOcnHeadArtifact.Load(Path.GetDirectoryName(classificationPath)!);
-                _savedHead = new SoftmaxOcnHead(new Random(0), artifact.InputCount);
-                _savedHead.Restore(artifact.Weights);
+                // 261203Codex: v2に保存された重みから推論用のグラフを作る。
+                _savedHead = SoftmaxOcnHead.FromArtifact(artifact);
             }
             _loadedClassificationPath = classificationPath;
             // 260930Codex: 読み込んだ重みと付随ファイルの識別情報をまとめて保存する。
@@ -441,10 +451,22 @@ namespace MineraScope
             _featureExtractor = null;
             _unknownDetector = null;
             // 261001Codex: headと分類器は、常に同じキャッシュリビジョンを使う。
+            // 261111Codex: モデル差替え時に独立head sessionも破棄する。
+            _savedHead?.Dispose();
             _savedHead = null;
             _modelLoadManagedThreadId = 0;
             _modelLoadNativeThreadId = 0;
         }
+
+        // 261111Codex: 有限の評価workflowからnative cacheを明示解放できる。
+        public void Dispose() => TensorFlowExecutor.Run(() =>
+        {
+            lock (TensorFlowRuntimeGate.SyncRoot)
+            {
+                ResetModelCache();
+                return 0;
+            }
+        });
 
         // 260604Codex: 逐次書き出すTensorFlow診断では、モデル識別情報を簡潔にする。
         private string GetModelDebugInfo()

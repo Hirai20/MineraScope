@@ -13,6 +13,11 @@ namespace MineraScope
         private const int KnownQueryPerClass = 6;
         private const int ValidationScheduleSeed = 20260916;
         private const int ValidationRepeats = 3;
+        // 261111Claude: Dropoutマスク用Seedは試行Seedにこの値を足して作り、初期化・episode抽出の乱数から分離する。
+        internal const int DropoutSeedOffset = 20261111;
+
+        // 261111Claude: 大きなSeedでも非負のint範囲に収める。Seed 0〜9と42では単純な和になる。
+        internal static int GetDropoutSeed(int seed) => (int)((seed + (long)DropoutSeedOffset) % int.MaxValue);
 
         internal static void TrainAndSave(string modelRoot, string datasetFolder, int seed, string source,
             CancellationToken cancellationToken, Action<string> log,
@@ -74,28 +79,34 @@ namespace MineraScope
                 || validation.Any(group => group.Length == 0))
                 throw new InvalidDataException("分類＋OCNのepisode学習または検証に必要な鉱物別データが不足しています。");
 
-            var random = new Random(seed);
+            // 261110Codex: 初期化用とepisode抽出用の役割を変数名で区別する。
+            var initializationRandom = new Random(seed);
             // 261001Codex: 既存の多数クラス結果では隠すクラス数を3に保ち、少数クラスではほぼ半分に分ける。
             int hiddenCount = GetHiddenClassCount(classNames.Length);
             int inputCount = Math.Min(3, classNames.Length - hiddenCount);
-            var head = new SoftmaxOcnHead(random, inputCount);
+            // 261203Codex: 通常モデルの抽出系列は非公開版と揃え、Dropoutだけ専用乱数を使う。
+            int dropoutSeed = GetDropoutSeed(seed);
+            using var head = new SoftmaxOcnHead(initializationRandom, inputCount, new Random(dropoutSeed));
             int[][] validationGroups = FixedHiddenGroups(classNames.Length, hiddenCount);
             // 261106Codex: 検証のクラスマスクと入力は全エポック共通なので、同じ並びで一度だけ距離入力を作る。
             ValidationInput[] validationInputs = PrepareValidation(features, validation, validationGroups, inputCount, cancellationToken);
             float[] best = head.Snapshot();
             double bestScore = double.NegativeInfinity;
             int bestEpoch = 0;
+            // 261111Codex: 採用epochと終了epochを区別して保存する。
+            int stoppedEpoch = 0;
             for (int epoch = 1; epoch <= maxEpochs; epoch++)
             {
+                stoppedEpoch = epoch;
                 cancellationToken.ThrowIfCancellationRequested();
                 double loss = 0;
                 for (int episode = 0; episode < EpisodesPerEpoch; episode++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var (inputs, targets) = SampleEpisode(random, features, training, classNames.Length, hiddenCount, inputCount);
+                    var (inputs, targets) = SampleEpisode(initializationRandom, features, training, classNames.Length, hiddenCount, inputCount);
                     loss += head.TrainStep(inputs, targets);
                 }
-                var (known, unknown) = Validate(head, validationInputs, cancellationToken);
+                var (known, unknown) = Validate(head.PredictBatch, validationInputs, cancellationToken);
                 double score = (known + unknown) / 2;
                 if (score > bestScore)
                 {
@@ -111,7 +122,9 @@ namespace MineraScope
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            SoftmaxOcnHeadArtifact.Save(modelRoot, classNames, best, seed, bestEpoch, bestScore, source, inputCount);
+            // 261111Claude: Dropoutの率・Seedと停止条件をv2に記録する。
+            SoftmaxOcnHeadArtifact.Save(modelRoot, classNames, best, seed, bestEpoch, bestScore, source, inputCount,
+                SoftmaxOcnHead.DropoutRate, dropoutSeed, new TensorFlowOcnTrainingSpec(maxEpochs, patience, stoppedEpoch));
             SoftmaxOcnHeadArtifact.Load(modelRoot);
             log($"分類＋OCN head保存完了: 採用epoch {bestEpoch}, Score {bestScore:F4}");
         }
@@ -156,7 +169,8 @@ namespace MineraScope
             return groups.ToArray();
         }
 
-        private static (List<float[]> Inputs, List<int> Targets) SampleEpisode(Random random, float[][] features,
+        // 261110Codex: 実際の抽出処理を管理コード検証でも使い、クラス・行・順序の固定を照合する。
+        internal static (List<float[]> Inputs, List<int> Targets) SampleEpisode(Random random, float[][] features,
             int[][] groups, int count, int hiddenCount, int inputCount)
         {
             int[] hiddenLabels = Enumerable.Range(0, count).OrderBy(_ => random.Next()).Take(hiddenCount).ToArray();
@@ -200,22 +214,30 @@ namespace MineraScope
         }
 
         // 261106Codex: キャッシュした入力に現在のheadを適用し、従来と同じ整数カウントからスコアを求める。
-        internal static (double Known, double Unknown) Validate(SoftmaxOcnHead head, ValidationInput[] inputs, CancellationToken token)
+        // 261203Codex: 検証ではバッチ予測を使い、集計をTensorFlowの実行から独立して確認できるようにする。
+        internal static (double Known, double Unknown) Validate(
+            Func<IReadOnlyList<float[]>, float[]> predictBatch, ValidationInput[] inputs, CancellationToken token)
         {
             long knownCorrect = 0, knownTotal = 0, unknownCorrect = 0, unknownTotal = 0;
-            foreach (ValidationInput input in inputs)
+            // 261111Codex: TF入力を小分けにし、epoch検証中もキャンセルを確認する。
+            foreach (ValidationInput[] batch in inputs.Chunk(4096))
             {
                 token.ThrowIfCancellationRequested();
-                bool predictedUnknown = head.Predict(input.Values) > .5;
-                if (input.IsUnknown)
+                float[] scores = predictBatch(batch.Select(input => input.Values).ToArray());
+                for (int index = 0; index < batch.Length; index++)
                 {
-                    unknownTotal++;
-                    if (predictedUnknown) unknownCorrect++;
-                }
-                else
-                {
-                    knownTotal++;
-                    if (!predictedUnknown) knownCorrect++;
+                    ValidationInput input = batch[index];
+                    bool predictedUnknown = scores[index] > .5;
+                    if (input.IsUnknown)
+                    {
+                        unknownTotal++;
+                        if (predictedUnknown) unknownCorrect++;
+                    }
+                    else
+                    {
+                        knownTotal++;
+                        if (!predictedUnknown) knownCorrect++;
+                    }
                 }
             }
             return ((double)knownCorrect / knownTotal, (double)unknownCorrect / unknownTotal);

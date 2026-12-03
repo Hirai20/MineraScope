@@ -31,7 +31,8 @@ namespace MineraScope
             CancellationToken cancellationToken)
         {
             // 260620Claude: サービスは1インスタンスを使い回し、モデルをパス単位で1回だけロードさせる。
-            var classificationService = new MineralClassificationPredictionService();
+            // 261203Codex: 評価終了時にOCNセッションを解放する。
+            using var classificationService = new MineralClassificationPredictionService();
             var regressionService = new MineralRegressionPredictionService();
             var items = new List<SpectrumPredictionItem>(files.Count);
             // 260727Claude: 回帰モデルフォルダの解決結果を run 内でキャッシュする。従来は 1 スペクトルごとに

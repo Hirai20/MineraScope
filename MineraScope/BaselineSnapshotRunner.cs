@@ -205,7 +205,8 @@ namespace MineraScope
             }
 
             var preprocessing = SpectrumPreprocessing.LoadFromModelFolder(classificationFolder);
-            var service = new MineralClassificationPredictionService();
+            // 261203Codex: 評価終了時にOCNセッションを解放する。
+            using var service = new MineralClassificationPredictionService();
             var labelNames = service.GetLabelNames(modelPath).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
             Log($"predict: files={files.Length} labels={labelNames.Length} preprocessing={preprocessing.Describe()}");

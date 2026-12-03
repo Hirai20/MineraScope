@@ -13,11 +13,8 @@ namespace MineraScope.Tests
                 int hidden = count >= 7 ? 3 : count / 2;
                 TestAssert.Equal(count >= 7 ? 3 : count / 2, hidden, "Large sets keep three hidden classes.");
                 int width = Math.Min(3, count - hidden);
-                var head = new SoftmaxOcnHead(new Random(42), width);
-                var inputs = new List<float[]> { Enumerable.Repeat(.1f, width).ToArray(), Enumerable.Repeat(3f, width).ToArray() };
-                // 261001Claude: 近い入力が学習済み側、遠い入力が未学習側です。出力番号は名前で参照します。
-                TestAssert.True(double.IsFinite(head.TrainStep(inputs, [SoftmaxOcnHead.KnownOutput, SoftmaxOcnHead.UnknownOutput])),
-                    "Every supported input width trains.");
+                // 261203Codex: v2の保存契約はTensorFlowを初期化せず検証する。
+                float[] weights = Enumerable.Range(0, SoftmaxOcnHead.GetWeightCount(width)).Select(index => index * .001f).ToArray();
                 string model = Path.Combine(fixture.Root, "model" + count);
                 string classification = ModelArtifactPaths.GetClassificationFolder(model);
                 Directory.CreateDirectory(classification);
@@ -26,12 +23,13 @@ namespace MineraScope.Tests
                     JsonSerializer.Serialize(names.Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index)));
                 File.WriteAllText(Path.Combine(classification, MineralUnknownDetector.FileName), "synthetic detector");
                 File.WriteAllText(Path.Combine(classification, "saved_model.pb"), "synthetic classifier");
-                SoftmaxOcnHeadArtifact.Save(model, names, head.Snapshot(), 42, 1, .5, "product test", width);
+                var spec = new TensorFlowOcnTrainingSpec(2, 1, 2);
+                SoftmaxOcnHeadArtifact.Save(model, names, weights, 42, 1, .5, "product test", width,
+                    SoftmaxOcnHead.DropoutRate, 20261153, spec);
                 var artifact = SoftmaxOcnHeadArtifact.Load(model);
-                var restored = new SoftmaxOcnHead(new Random(0), artifact.InputCount);
-                restored.Restore(artifact.Weights);
-                TestAssert.Equal(head.Predict(inputs[0]), restored.Predict(inputs[0]), "Save/reload retains exact managed output.");
-                TestAssert.Throws<ArgumentException>(() => restored.Predict(new float[width + 1]), "Wrong input dimensions are rejected.");
+                TestAssert.Equal(2, artifact.SchemaVersion, "The private and public artifact formats agree.");
+                TestAssert.Equal(spec, artifact.TensorFlowTraining!, "TensorFlow training metadata round-trips.");
+                TestAssert.SequenceEqual(weights, artifact.Weights, "The saved weights retain the same layout.");
                 string artifactPath = Path.Combine(classification, SoftmaxOcnHeadArtifact.FileName);
                 File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact with { InputCount = 0 }, jsonOptions));
                 TestAssert.Throws<InvalidDataException>(() => SoftmaxOcnHeadArtifact.Load(model), "Malformed widths are rejected.");
@@ -40,15 +38,10 @@ namespace MineraScope.Tests
                 File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact with { Input = "Normalized" }, jsonOptions));
                 TestAssert.Throws<InvalidDataException>(() => SoftmaxOcnHeadArtifact.Load(model), "Unsupported head input is rejected.");
                 File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact, jsonOptions));
-                if (width == 3)
-                {
-                    string file = Path.Combine(classification, SoftmaxOcnHeadArtifact.FileName);
-                    var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
-                    json.AsObject().Remove("inputCount");
-                    json.AsObject().Remove("InputCount");
-                    File.WriteAllText(file, json.ToJsonString());
-                    TestAssert.Equal(3, SoftmaxOcnHeadArtifact.Load(model).InputCount, "Legacy artifacts retain three inputs.");
-                }
+                File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact with { SchemaVersion = 1 }, jsonOptions));
+                TestAssert.Throws<InvalidDataException>(() => SoftmaxOcnHeadArtifact.Load(model), "Unsupported v1 heads fail visibly.");
+                File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact with { TensorFlowTraining = null }, jsonOptions));
+                TestAssert.Throws<InvalidDataException>(() => SoftmaxOcnHeadArtifact.Load(model), "TensorFlow training metadata is required.");
             }
         }
     }

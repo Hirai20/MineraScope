@@ -16,12 +16,7 @@ namespace MineraScope.Tests
             {
                 int hidden = SoftmaxOcnHeadTraining.GetHiddenClassCount(count);
                 TestAssert.Equal(count >= 7 ? 3 : count / 2, hidden, "Large sets keep three hidden classes.");
-                int width = Math.Min(3, count - hidden);
-                var head = new SoftmaxOcnHead(new Random(42), width);
-                var inputs = new List<float[]> { Enumerable.Repeat(.1f, width).ToArray(), Enumerable.Repeat(3f, width).ToArray() };
-                // 261001Claude: 近い入力が学習済み側、遠い入力が未学習側です。出力番号は名前で参照します。
-                TestAssert.True(double.IsFinite(head.TrainStep(inputs, [SoftmaxOcnHead.KnownOutput, SoftmaxOcnHead.UnknownOutput])),
-                    "Every supported input width trains.");
+                // 261203Codex: カタログの確認には分類器フォルダーだけを用意し、v2保存契約は専用テストで検証する。
                 string model = Path.Combine(fixture.Root, "model" + count);
                 string classification = ModelArtifactPaths.GetClassificationFolder(model);
                 Directory.CreateDirectory(classification);
@@ -30,12 +25,6 @@ namespace MineraScope.Tests
                     JsonSerializer.Serialize(names.Select((name, index) => (name, index)).ToDictionary(item => item.name, item => item.index)));
                 File.WriteAllText(Path.Combine(classification, MineralUnknownDetector.FileName), "synthetic detector");
                 File.WriteAllText(Path.Combine(classification, "saved_model.pb"), "synthetic classifier");
-                SoftmaxOcnHeadArtifact.Save(model, names, head.Snapshot(), 42, 1, .5, "product test", width);
-                var artifact = SoftmaxOcnHeadArtifact.Load(model);
-                var restored = new SoftmaxOcnHead(new Random(0), artifact.InputCount);
-                restored.Restore(artifact.Weights);
-                TestAssert.Equal(head.Predict(inputs[0]), restored.Predict(inputs[0]), "Save/reload retains exact managed output.");
-                TestAssert.Throws<ArgumentException>(() => restored.Predict(new float[width + 1]), "Wrong input dimensions are rejected.");
                 var catalog = new ModelCatalog();
                 // 261015Codex: 保存済み独立OCNバンドルはディスクに残すが、通常モデルの一覧へ再表示しない。
                 Directory.CreateDirectory(Path.Combine(fixture.Root, "OCN"));
@@ -44,19 +33,6 @@ namespace MineraScope.Tests
                 // 261014Codex: 維持するカタログは独立OCNの記述子を使わず、通常のモデル名を扱う。
                 TestAssert.True(catalog.ModelNames.Contains("model" + count), "Only ordinary classifier names remain selectable.");
                 TestAssert.True(catalog.ModelNames.Contains("model" + count), "Combined models are selectable by PTS views.");
-                string artifactPath = Path.Combine(classification, SoftmaxOcnHeadArtifact.FileName);
-                File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact with { InputCount = 0 }, ClassificationTrainingDataset.JsonOptions));
-                TestAssert.Throws<InvalidDataException>(() => SoftmaxOcnHeadArtifact.Load(model), "Malformed widths are rejected.");
-                File.WriteAllText(artifactPath, JsonSerializer.Serialize(artifact, ClassificationTrainingDataset.JsonOptions));
-                if (width == 3)
-                {
-                    string file = Path.Combine(classification, SoftmaxOcnHeadArtifact.FileName);
-                    var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
-                    json.AsObject().Remove("inputCount");
-                    json.AsObject().Remove("InputCount");
-                    File.WriteAllText(file, json.ToJsonString());
-                    TestAssert.Equal(3, SoftmaxOcnHeadArtifact.Load(model).InputCount, "Legacy artifacts retain three inputs.");
-                }
             }
             var workflow = new ModelTrainingWorkflow(new DeepLearning(_ => { }), _ => { });
             foreach (var pools in new IReadOnlyList<SpectrumTrainingPool>[] { [], [new("First", ["First"], [])] })
@@ -97,12 +73,24 @@ namespace MineraScope.Tests
                     using (var trainingRecord = JsonDocument.Parse(File.ReadAllText(Path.Combine(plan.ModelOutputFolder, ModelArtifactPaths.TrainingResultsFileName))))
                         ClassificationDropoutTests.AssertRecorded(trainingRecord.RootElement.GetProperty("settings"));
                     var artifact = SoftmaxOcnHeadArtifact.Load(plan.ModelOutputFolder);
+                    // 261203Codex: 実際に学習したheadがv2形式で、単発・複数行で同じスコアを出すことを確認する。
+                    TestAssert.Equal(2, artifact.SchemaVersion, "New TensorFlow heads must use v2.");
+                    using (var head = SoftmaxOcnHead.FromArtifact(artifact))
+                    {
+                        float[] near = Enumerable.Repeat(.1f, artifact.InputCount).ToArray();
+                        float[] far = Enumerable.Repeat(3f, artifact.InputCount).ToArray();
+                        float[] scores = head.PredictBatch([near, far]);
+                        TestAssert.True(scores.All(float.IsFinite) && Math.Abs(head.Predict(near) - scores[0]) < 1e-6
+                            && Math.Abs(head.Predict(far) - scores[1]) < 1e-6, "Reloaded head agrees for single and batched inputs.");
+                        TestAssert.Throws<ArgumentException>(() => head.Predict(new float[artifact.InputCount + 1]),
+                            "Wrong input dimensions are rejected.");
+                    }
                     TestAssert.Equal(Math.Min(3, count - SoftmaxOcnHeadTraining.GetHiddenClassCount(count)), artifact.InputCount,
                         "Saved width matches the training policy.");
                     TestAssert.Equal(1, artifact.BestEpoch, "The head honors the shared one-epoch limit.");
                     float[] spectrum = TensorFlowExecutor.Run(() => SpectrumDataLoader.LoadNormalizedSpectrum(
                         pools[0].Samples[0].FilePath, SpectrumPreprocessing.ForTraining()))!;
-                    var service = new MineralClassificationPredictionService();
+                    using var service = new MineralClassificationPredictionService();
                     var single = service.Predict(plan.ModelOutputFolder, spectrum);
                     var rows = new float[1, spectrum.Length];
                     for (int column = 0; column < spectrum.Length; column++) rows[0, column] = spectrum[column];
