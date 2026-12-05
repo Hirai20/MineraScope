@@ -33,7 +33,8 @@ namespace MineraScope
             string binningText = context.DescribeBinning();
             var sb = new StringBuilder();
             // 260828Codex: 先頭行で正式 EMSA ではなく MineraScope 独自形式だと判別できるようにする。
-            AppendHeader(sb, "#FORMAT", "MineraScope Displayed Spectrum CSV");
+            // 261205Codex: 再入力時は同じ識別子でマップ分析のスペクトルCSVを見つける。
+            AppendHeader(sb, "#FORMAT", SpectrumCsvReader.DisplayedFormat);
             AppendHeader(sb, "#VERSION", "1.0");
             AppendHeader(sb, "#TITLE", $"{Path.GetFileNameWithoutExtension(context.FileName)} [{rangeText}] {binningText}");
             AppendHeader(sb, "#NPOINTS", spectrum.ChannelCount.ToString(CultureInfo.InvariantCulture));

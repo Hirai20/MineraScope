@@ -131,18 +131,30 @@ namespace MineraScope
             return hasSignal ? values : null;
         }
 
+        // 261205Codex: ファイル形式に応じて、テキストスペクトルのカウント列を読む。
+        private static float[]? ReadTextPredictionCounts(string filePath) => SpectrumCsvReader.IsCsvFile(filePath)
+            ? SpectrumCsvReader.Read<float>(filePath)?.Intensities
+            : EmsaSpectrumReader.Read<float>(filePath)?.Intensities;
+
         // 260930Codex: 空入力と読込不能を予測側で区別できるよう、信号の状態を公開する。
         // 261202Codex: ファイルの点数は選択したモデルまたは学習条件と照合する。
         public static float[]? LoadNormalizedSpectrum(string filePath, SpectrumPreprocessing? preprocessing, out bool hasSignal, int? spectrumLength = null)
+            => LoadNormalizedSpectrum(filePath, preprocessing, out hasSignal, out _, spectrumLength);
+
+        // 261205Codex: 点数不一致の理由を呼び出し元で表示できるよう、書き換え前の点数を返す。
+        internal static float[]? LoadNormalizedSpectrum(string filePath, SpectrumPreprocessing? preprocessing,
+            out bool hasSignal, out int? actualSpectrumLength, int? spectrumLength = null)
         {
             hasSignal = false;
+            actualSpectrumLength = null;
             if (!File.Exists(filePath))
                 return null;
 
             // 260613Claude: バイナリ .eds は専用リーダーで int カウント列を取り、テキスト .msa と同じ正規化に合流させる。
             float[]? values = EdsSpectrumReader.IsEdsFile(filePath)
                 ? CreateEdsValues(EdsSpectrumReader.TryReadCounts(filePath))
-                : EmsaSpectrumReader.Read<float>(filePath)?.Intensities;
+                : ReadTextPredictionCounts(filePath);
+            actualSpectrumLength = values?.Length;
             if (values is null || values.Length != (spectrumLength ?? SpectrumLength))
                 return null;
 

@@ -22,12 +22,29 @@ namespace MineraScope.Tests
             TestAssert.True(!EmsaSpectrumIntegrityValidator.TryValidate(spectrum, fixture.Request.SemEdxCondition, out _),
                 "A 4096-channel spectrum cannot belong to a 2048-channel pool.");
 
-            string modelFolder = Path.Combine(fixture.Root, "axis-model");
-            detector.WriteToModelFolder(modelFolder);
-            TestAssert.Equal(TestAxis, DetectorProfile.LoadModelAxis(modelFolder), "The saved model preserves the complete detector axis.");
-            TestAssert.Equal(SpectrumAxis.Default, DetectorProfile.LoadModelAxis(fixture.Root), "A legacy model uses the historical axis.");
             TestAssert.Equal(71, SpectrumPreprocessing.ForTraining(TestAxis).MaskChannelCount,
                 "The 350 eV low-energy mask ends at channel 70 on the test axis.");
+
+            // 261205Codex: 付随ファイルのない旧モデルを、入れ替えで一時的に存在しないモデルと区別する。
+            string legacyModelFolder = Directory.CreateDirectory(Path.Combine(fixture.Root, "legacy-model")).FullName;
+            TestAssert.Equal(SpectrumAxis.Default, DetectorProfile.LoadModelAxis(legacyModelFolder),
+                "A legacy model uses the historical axis.");
+
+            // 261205Codex: 旧モデルの退避から新モデルの配置まで、2048点の既定軸を返さないことを確認する。
+            string modelFolder = Path.Combine(fixture.Root, "axis-model");
+            detector.WriteToModelFolder(modelFolder);
+            TestAssert.Equal(TestAxis, DetectorProfile.LoadModelAxis(modelFolder),
+                "The saved model preserves the complete detector axis.");
+
+            string replacementFolder = Path.Combine(fixture.Root, "axis-replacement");
+            detector.ChannelCount = SpectrumAxis.Default.ChannelCount;
+            detector.WriteToModelFolder(replacementFolder);
+            Directory.Move(modelFolder, Path.Combine(fixture.Root, "axis-previous"));
+            TestAssert.Throws<InvalidDataException>(() => DetectorProfile.LoadModelAxis(modelFolder),
+                "A model folder temporarily absent during replacement has no usable axis.");
+            Directory.Move(replacementFolder, modelFolder);
+            TestAssert.Equal(detector.GetSpectrumAxis(), DetectorProfile.LoadModelAxis(modelFolder),
+                "The new detector axis is available after the model folder is replaced.");
         }
 
         internal static void RunNativeSmoke()

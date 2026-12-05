@@ -47,12 +47,14 @@ namespace MineraScope
                 || EdsSpectrumReader.IsEdsFile(path))
                 return true;
 
-            if (!path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+            // 261205Codex: 汎用のCSVは、既知のスペクトル形式に合う先頭行があるものだけを候補にする。
+            bool isCsv = SpectrumCsvReader.IsCsvFile(path);
+            if (!isCsv && !path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
                 return false;
 
             try
             {
-                return EmsaSpectrumReader.HasFormatHeader(path);
+                return isCsv ? SpectrumCsvReader.HasSpectrumSignature(path) : EmsaSpectrumReader.HasFormatHeader(path);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

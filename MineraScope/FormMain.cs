@@ -34,8 +34,12 @@ namespace MineraScope
         // 260620Claude: ドロップ済みスペクトルの分類結果（真実源）。combo 選択表示・エクスポートはここから作る。
         private SpectrumPredictionBatch? _currentBatch;
 
+        // 261205Codex: グラフとスペクトルCSV出力は、このバッチの判定に使ったモデルを参照する。
+        private string _analysisModelPath = string.Empty;
+
         // 260620Claude: グラフ用 Profile は選択時に lazy load してキャッシュする。
-        private readonly Dictionary<string, Profile> _profileCache = new(StringComparer.OrdinalIgnoreCase);
+        // 261205Codex: エネルギー列がないCSVは、モデル軸に変換する前のチャネルと生カウントを保持する。
+        private readonly Dictionary<string, (Profile Profile, bool UsesModelAxis)> _profileCache = new(StringComparer.OrdinalIgnoreCase);
 
         // 260507Codex: モデル一覧の再構築後に前回選択していたモデル名を復元します。
         private string _savedSelectedModelName = string.Empty;
@@ -268,6 +272,13 @@ namespace MineraScope
             {
                 _isModelComboRefreshing = false;
             }
+
+            // 261205Codex: 同名モデルの保存後も、表示中のスペクトルを最新の軸で描き直す。
+            string? displayedFile = _isPredictionRunning && _currentBatch is null && _droppedSpectrumFiles.Length > 0
+                ? _droppedSpectrumFiles[0]
+                : GetSelectedSpectrumItem()?.FilePath;
+            if (!string.IsNullOrEmpty(displayedFile))
+                ShowSpectrumProfile(displayedFile);
         }
 
         private void buttonOpenGenerator_Click(object sender, EventArgs e)
@@ -352,17 +363,19 @@ namespace MineraScope
                 return;
             }
 
-            _isPredictionRunning = true;
-            textBoxAnalysisResult.Clear();
-            _profileCache.Clear();
-            _currentBatch = null;
-            comboBoxSpectrumFile.Items.Clear();
-            // 260620Claude: 分類中はエクスポート不可。完了後に成功があれば有効化する。
-            // 260721Codex: 親メニューは維持し、分類中は各出力項目だけを無効にする。
-            SetExportAvailability(hasClassificationResults: false, hasDisplayedSpectrum: false);
-
             try
             {
+                // 261205Codex: 判定と表示で同じモデルを使い、進行中にモデル選択が切り替わるのを防ぐ。
+                SetBatchPredictionRunning(true);
+                _analysisModelPath = selectedModelPath;
+                textBoxAnalysisResult.Clear();
+                _profileCache.Clear();
+                _currentBatch = null;
+                comboBoxSpectrumFile.Items.Clear();
+                // 260620Claude: 分類中はエクスポート不可。完了後に成功があれば有効化する。
+                // 260721Codex: 親メニューは維持し、分類中は各出力項目だけを無効にする。
+                SetExportAvailability(hasClassificationResults: false, hasDisplayedSpectrum: false);
+
                 // 260620Claude: 先頭ファイルは分類完了を待たずに即グラフ表示する。
                 ShowSpectrumProfile(files[0]);
 
@@ -382,8 +395,17 @@ namespace MineraScope
             }
             finally
             {
-                _isPredictionRunning = false;
+                SetBatchPredictionRunning(false);
             }
+        }
+
+        // 261205Codex: モデルを選ぶ入力欄は処理中だけ無効にし、失敗時も再操作できるようにする。
+        private void SetBatchPredictionRunning(bool running)
+        {
+            _isPredictionRunning = running;
+            comboBoxModelPath.Enabled = !running;
+            textBoxlPathSaveModel.Enabled = !running;
+            buttonPathSaveMode.Enabled = !running;
         }
 
         // 260721Codex: Export の子項目に固有の利用条件を一か所で反映する。
@@ -455,70 +477,68 @@ namespace MineraScope
             if (_isModelComboRefreshing || _droppedSpectrumFiles.Length == 0 || _isPredictionRunning)
                 return;
 
-            string selectedFilePath = GetSelectedSpectrumFilePath();
+            string selectedFilePath = GetSelectedSpectrumItem()?.FilePath ?? string.Empty;
             await RunBatchPredictionAsync(_droppedSpectrumFiles, selectedFilePath);
         }
 
         // 260620Codex: Read the current batch selection before a rerun clears the combo.
-        // 260721Codex: Name the accessor after the selected spectrum file it returns.
-        private string GetSelectedSpectrumFilePath()
+        // 261205Codex: 再描画、結果表示、CSV出力が同じ選択項目を参照するようにする。
+        private SpectrumPredictionItem? GetSelectedSpectrumItem()
         {
-            if (_currentBatch is null)
-                return string.Empty;
+            if (_currentBatch is not { } batch)
+                return null;
 
             int index = comboBoxSpectrumFile.SelectedIndex;
-            return index >= 0 && index < _currentBatch.Items.Count
-                ? _currentBatch.Items[index].FilePath
-                : string.Empty;
+            return index >= 0 && index < batch.Items.Count ? batch.Items[index] : null;
         }
 
         // 260620Claude: combo 選択中スペクトルのグラフと結果ブロックを表示する。
         private void ShowSelectedItem()
         {
-            if (_currentBatch is null)
+            var item = GetSelectedSpectrumItem();
+            if (item is null)
                 return;
 
-            int index = comboBoxSpectrumFile.SelectedIndex;
-            if (index < 0 || index >= _currentBatch.Items.Count)
-                return;
-
-            var item = _currentBatch.Items[index];
             ShowSpectrumProfile(item.FilePath);
             textBoxAnalysisResult.Text = SpectrumPredictionBlockFormatter.FormatBody(item);
         }
 
         // 260620Claude: 指定ファイルの Profile を lazy load + cache してグラフへ表示する。読めない場合は何もしない。
-        private void ShowSpectrumProfile(string filePath)
+        // 261205Codex: CSV出力にも、今回の描画に使った軸と生カウントを渡す。
+        private Profile? ShowSpectrumProfile(string filePath)
         {
-            if (!TryGetRawProfile(filePath, out var profile))
-                return;
-
             // 260630Claude: キャッシュは生プロファイルのまま保持し、表示時に選択モデルのマスクを掛けたコピーを描く。
             //   モデルを切り替えても再キャッシュ無しで反映でき、エクスポート等の生データ参照とも分離できる。
-            graphControl1.Profile = ApplyDisplayMask(profile);
+            // 261205Codex: 点数不一致などで表示できないファイルには直前のスペクトルを残さない。
+            Profile? profile = GetRawProfile(filePath);
+            if (profile is not null)
+                graphControl1.Profile = ApplyDisplayMask(profile);
+            else
+                graphControl1.ClearProfile();
             graphControl1.Refresh();
+            return profile;
         }
 
-        // 260716Claude: 生 Profile の lazy load + cache を表示と CSV エクスポートで共用する。読めない/空なら false。
-        private bool TryGetRawProfile(string filePath, out Profile profile)
+        // 260716Claude: 生 Profile の lazy load + cache を表示と CSV エクスポートで共用する。
+        // 261205Codex: モデル由来のエネルギーを表示・出力のたびに計算し、古い軸をキャッシュに残さない。
+        private Profile? GetRawProfile(string filePath)
         {
-            if (_profileCache.TryGetValue(filePath, out profile!))
-                return true;
-
             try
             {
-                profile = ReadSpectrumProfile(filePath);
+                if (!_profileCache.TryGetValue(filePath, out var spectrum))
+                {
+                    spectrum = ReadSpectrumProfile(filePath);
+                    if (spectrum.Profile.Pt.Count == 0)
+                        return null;
+                    _profileCache[filePath] = spectrum;
+                }
+
+                return spectrum.UsesModelAxis ? ApplyModelAxis(spectrum.Profile, _analysisModelPath) : spectrum.Profile;
             }
             catch
             {
-                return false;
+                return null;
             }
-
-            if (profile.Pt.Count == 0)
-                return false;
-
-            _profileCache[filePath] = profile;
-            return true;
         }
 
         // 260630Claude: マスクあり(NoCarbon)モデル選択時は、表示スペクトルの低エネルギー範囲(先頭チャンネル)も 0 にして、
@@ -526,7 +546,8 @@ namespace MineraScope
         //   マスクはチャンネル番号基準(=点の並び順)なので、モデル入力 (ZeroLeadingChannels) と同じ範囲が 0 になる。
         private Profile ApplyDisplayMask(Profile rawProfile)
         {
-            string modelPath = SelectedModelPath;
+            // 261205Codex: 一覧が更新されても表示用マスクは判定時のモデルにひも付ける。
+            string modelPath = _analysisModelPath;
             // 261016Codex: 壊れた前処理記録を通常操作の例外境界で処理する。
             SpectrumPreprocessing preprocessing;
             try
@@ -557,10 +578,14 @@ namespace MineraScope
         // 260427Codex: EMSA/MSA の Y データを読み、ヘッダーがあればエネルギー軸へ変換します。
         // 260613Claude: バイナリ .eds はテキストとして読めないため専用パーサで Profile を組み立てる。
         // 261202Codex: 分類と同じEMSAリーダーで全点を読み、グラフにはファイルの軸を使う。
-        private static Profile ReadSpectrumProfile(string filePath)
+        // 261205Codex: CSVでも、正規化前のカウントをグラフ表示と書き出しに使う。
+        // 261205Codex: ファイルに由来する軸と、モデル軸で換算するチャネルを区別してキャッシュする。
+        private static (Profile Profile, bool UsesModelAxis) ReadSpectrumProfile(string filePath)
         {
             if (EdsSpectrumReader.IsEdsFile(filePath))
-                return ReadEdsSpectrumProfile(filePath);
+                return (ReadEdsSpectrumProfile(filePath), false);
+            if (SpectrumCsvReader.IsCsvFile(filePath))
+                return ReadCsvSpectrumProfile(filePath);
 
             var spectrum = EmsaSpectrumReader.Read<double>(filePath, includeAxis: true)
                 ?? throw new InvalidDataException("EMSA/MSA スペクトルを読み込めませんでした。");
@@ -568,6 +593,33 @@ namespace MineraScope
             for (int channel = 0; channel < spectrum.Intensities.Length; channel++)
                 points.Add(new PointD(spectrum.CoordinateAt(channel), spectrum.Intensities[channel]));
 
+            return (new Profile { Pt = points }, false);
+        }
+
+        // 261205Codex: CSVにエネルギー列がなければ、点のXにチャネルの添字を入れて保持する。
+        private static (Profile Profile, bool UsesModelAxis) ReadCsvSpectrumProfile(string filePath)
+        {
+            var spectrum = SpectrumCsvReader.Read<double>(filePath, includeAxis: true)
+                ?? throw new InvalidDataException("CSVスペクトルを読み込めませんでした。");
+            var points = new List<PointD>(spectrum.Intensities.Length);
+            for (int channel = 0; channel < spectrum.Intensities.Length; channel++)
+                points.Add(new PointD(spectrum.EnergiesEv?[channel] ?? channel, spectrum.Intensities[channel]));
+            return (new Profile { Pt = points }, spectrum.EnergiesEv is null);
+        }
+
+        // 261205Codex: 生カウントを保ったまま、判定に使ったモデルと同じ保存先の最新軸を割り当てる。
+        private static Profile ApplyModelAxis(Profile channels, string modelPath)
+        {
+            string axisFolder = SpectrumBatchPredictionWorkflow.IsRegressionModelFolder(modelPath)
+                ? modelPath : ModelArtifactPaths.GetClassificationFolder(modelPath);
+            SpectrumAxis modelAxis = DetectorProfile.LoadModelAxis(axisFolder);
+            int pointCount = channels.Pt.Count;
+            if (modelAxis.ChannelCount != pointCount)
+                throw new InvalidDataException($"スペクトルは {pointCount} 点です。選択モデルには {modelAxis.ChannelCount} 点の入力が必要です。");
+
+            var points = new List<PointD>(pointCount);
+            for (int channel = 0; channel < pointCount; channel++)
+                points.Add(new PointD(modelAxis.EnergyAt(channel), channels.Pt[channel].Y));
             return new Profile { Pt = points };
         }
 
@@ -647,20 +699,12 @@ namespace MineraScope
         // 260721Codex: Designer の表示中スペクトルメニュー名にイベントハンドラー名を合わせる。
         private void exportSpectrumToolStripMenuItem_Click(object sender, EventArgs e)
         {
-            string filePath = GetSelectedSpectrumFilePath();
+            string? filePath = GetSelectedSpectrumItem()?.FilePath;
             if (string.IsNullOrEmpty(filePath))
             {
                 MessageBox.Show(
                     "エクスポートできるスペクトルがありません。先にスペクトルをドロップしてください。",
                     "スペクトルCSV出力", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
-
-            if (!TryGetRawProfile(filePath, out var profile))
-            {
-                MessageBox.Show(
-                    $"スペクトルを読み込めませんでした。\r\n{filePath}",
-                    "スペクトルCSV出力", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -674,6 +718,15 @@ namespace MineraScope
 
             try
             {
+                // 261205Codex: 保存先の選択中にモデルが更新されても、描画した軸で書き出す。
+                Profile? profile = ShowSpectrumProfile(filePath);
+                if (profile is null)
+                {
+                    MessageBox.Show(
+                        $"スペクトルを読み込めませんでした。\r\n{filePath}",
+                        "スペクトルCSV出力", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 SpectrumCsvExporter.Write(dialog.FileName, "Energy (eV)", profile.Pt.Select(p => (p.X, p.Y)));
             }
             catch (Exception ex)

@@ -44,6 +44,11 @@ namespace MineraScope
             bool regressionOnly = regressionMineral is not null;
             string verb = regressionOnly ? "回帰" : "分類";
 
+            // 261016Codex: 分類器の破損はファイルごとの失敗にせず、開始前に一度検証して停止する。
+            // 261205Codex: 検出器軸を読む前に分類器の有無を検証し、公開版の開始時エラーを保つ。
+            if (!regressionOnly)
+                classificationService.GetLabelNames(modelPath);
+
             // 260626Claude: モデルの前処理を読み、学習時と同じ低エネルギーマスクを予測へ自動適用する。
             //   回帰のみは選択フォルダ自体、分類経路は分類サブフォルダの preprocessing.json を正とする(同一 run なら回帰側と一致)。
             string preprocessingFolder = regressionOnly ? modelPath : ModelArtifactPaths.GetClassificationFolder(modelPath);
@@ -51,9 +56,6 @@ namespace MineraScope
             int spectrumLength = DetectorProfile.LoadModelAxis(preprocessingFolder).ChannelCount;
             var preprocessing = SpectrumPreprocessing.LoadFromModelFolder(preprocessingFolder, spectrumLength);
             _log($"前処理: {preprocessing.Describe()}");
-            // 261016Codex: 分類器の破損はファイルごとの失敗にせず、開始前に一度検証して停止する。
-            if (!regressionOnly)
-                classificationService.GetLabelNames(modelPath);
 
 
             _log(regressionOnly
@@ -81,9 +83,12 @@ namespace MineraScope
             {
                 float[]? spectrum;
                 bool hasSignal;
+                // 261205Codex: 読込に成功したファイルは点数不一致の実測点数も報告する。
+                int? actualSpectrumLength;
                 try
                 {
-                    spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing, out hasSignal, spectrumLength);
+                    spectrum = SpectrumDataLoader.LoadNormalizedSpectrum(filePath, preprocessing,
+                        out hasSignal, out actualSpectrumLength, spectrumLength);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
@@ -91,7 +96,9 @@ namespace MineraScope
                 }
 
                 if (spectrum is null)
-                    return Failed(filePath, "スペクトルを読み込めませんでした。");
+                    return Failed(filePath, actualSpectrumLength is int actual
+                        ? $"スペクトルは {actual} 点です。選択モデルには {spectrumLength} 点の入力が必要です。"
+                        : "スペクトルを読み込めませんでした。");
                 if (!hasSignal)
                     return Failed(filePath, NoSignalMessage);
 
@@ -102,7 +109,8 @@ namespace MineraScope
         }
 
         // 260623Claude: 選択フォルダ自体が回帰モデルか判定する。modelType.txt を正とし、無い旧モデルは componentIndex.json + 分類サブフォルダ無しで代替判定する。
-        private static bool IsRegressionModelFolder(string modelPath)
+        // 261205Codex: チャネル番号だけを持つCSVの表示にも分類・回帰で使ったモデルの軸を使う。
+        internal static bool IsRegressionModelFolder(string modelPath)
         {
             string modelTypePath = Path.Combine(modelPath, ModelArtifactPaths.ModelTypeFileName);
             if (File.Exists(modelTypePath)

@@ -310,14 +310,16 @@ namespace MineraScope
         internal static SpectrumAxis LoadModelAxis(string modelFolder)
         {
             string path = Path.Combine(modelFolder, FileName);
-            if (!File.Exists(path))
-                return SpectrumAxis.Default;
-
             try
             {
                 var profile = JsonSerializer.Deserialize<DetectorProfile>(File.ReadAllText(path), JsonOptions)
                     ?? throw new JsonException("検出器プロファイルが空です。");
                 return profile.GetSpectrumAxis();
+            }
+            // 261205Codex: 実際の読込でファイル欠落とフォルダー不在を区別し、入れ替え中は既定軸へ切り替えない。
+            catch (FileNotFoundException)
+            {
+                return SpectrumAxis.Default;
             }
             catch (Exception exception) when (exception is JsonException or IOException or ArgumentException)
             {

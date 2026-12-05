@@ -119,6 +119,8 @@ namespace MineraScope.Tests
                 ("Model preprocessing metadata integrity", SpectrumPreprocessingTests.Run),
                 // 261203Codex: 公開版のスペクトル形式と、ファイル別の読み込み失敗を検証する。
                 ("EMSA Y/XY input compatibility", EmsaSpectrumTests.Run),
+                // 261205Codex: 実測CSVとアプリのスペクトルCSVが通常分析の経路に入ることを確認する。
+                ("Spectrum CSV input compatibility", SpectrumCsvTests.Run),
                 ("Detector-specific spectrum axis", DetectorAxisTests.Run),
                 // 261016Codex: 分類の開始条件はネイティブ学習なしでも検証する。
                 ("Classification training prerequisites", TrainingSampleRequirementsTests.Run),

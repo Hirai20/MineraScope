@@ -278,7 +278,8 @@
             textBoxAnalysisResult.ScrollBars = ScrollBars.Both;
             textBoxAnalysisResult.Size = new Size(481, 106);
             textBoxAnalysisResult.TabIndex = 112;
-            textBoxAnalysisResult.Text = "スペクトルファイル（.msa、.emsa、.eds、EMSA形式の .txt）をドラッグ＆ドロップしてください。";
+            // 261205Codex: スペクトルの入力形式にCSVを案内する。
+            textBoxAnalysisResult.Text = "スペクトルファイル（.msa、.emsa、.eds、EMSA形式の .txt、対応する .csv）をドラッグ＆ドロップしてください。";
             // 
             // panel1
             // 
